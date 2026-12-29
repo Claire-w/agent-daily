@@ -1,0 +1,99 @@
+{
+  "type": "object",
+  "properties": {
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "change": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "test": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "axis": {
+            "type": "string",
+            "enum": [
+              "Token",
+              "耗时",
+              "质量",
+              "综合"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "独立实测",
+              "作者自测",
+              "功能发布",
+              "社区线索"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "工具",
+              "实践",
+              "论文"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "date",
+          "title",
+          "change",
+          "impact",
+          "test",
+          "url",
+          "reference",
+          "source",
+          "axis",
+          "evidence",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "coverage",
+    "gaps",
+    "items"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,35 @@
+{
+  "feeds": {
+    "OpenAI": "https://openai.com/news/rss.xml",
+    "Google Research": "https://research.google/blog/rss/",
+    "Hugging Face": "https://huggingface.co/blog/feed.xml",
+    "LangChain": "https://www.blog.langchain.com/rss/",
+    "Simon Willison": "https://simonwillison.net/atom/everything/",
+    "Hacker News": "https://hnrss.org/newest?points=25&count=100",
+    "LINUX DO": "https://linux.do/latest.rss",
+    "V2EX": "https://www.v2ex.com/index.xml"
+  },
+  "releases": [
+    "openai/codex", "openai/openai-agents-python", "anthropics/claude-code",
+    "deepseek-ai/deepseek-harness", "google-gemini/gemini-cli", "google/adk-python",
+    "earendil-works/pi", "anomalyco/opencode", "openclaw/openclaw",
+    "langchain-ai/langgraph", "langchain-ai/deepagents", "BerriAI/litellm",
+    "modelcontextprotocol/python-sdk", "a2aproject/A2A", "mem0ai/mem0",
+    "langfuse/langfuse", "vllm-project/vllm", "sgl-project/sglang",
+    "All-Hands-AI/OpenHands", "rtk-ai/rtk", "microsoft/playwright-mcp"
+  ],
+  "web": {
+    "厂商工程博客和变更日志": [
+      "anthropic.com/engineering", "developers.openai.com/blog", "openai.com/index",
+      "developers.googleblog.com", "deepmind.google/blog", "ai.google.dev",
+      "cursor.com/blog", "blog.langchain.com", "qwenlm.github.io/blog",
+      "api-docs.deepseek.com", "huggingface.co/blog", "vercel.com/blog"
+    ],
+    "开发者博客": ["simonwillison.net", "steipete.me", "mariozechner.at", "lilianweng.github.io", "hamel.dev"],
+    "X 公开索引": ["OpenAIDevs", "AnthropicAI", "GoogleDeepMind", "deepseek_ai", "Alibaba_Qwen", "karpathy", "simonw", "steipete", "badlogicgames", "hwchase17", "HamelHusain", "swyx"],
+    "GitHub 作者和组织": ["openai", "anthropics", "deepseek-ai", "QwenLM", "karpathy", "simonw", "steipete", "badlogic", "hamelsmu", "langchain-ai"],
+    "中英文社区": ["linux.do", "v2ex.com", "zhihu.com", "juejin.cn", "news.ycombinator.com", "reddit.com/r/LocalLLaMA", "reddit.com/r/ClaudeCode"],
+    "项目发现": ["github.com/trending?since=daily", "github.com/trending?since=weekly"],
+    "论文线索": ["huggingface.co/papers/trending", "huggingface.co/papers/week"]
+  }
+}
