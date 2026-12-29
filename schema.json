@@ -45,12 +45,21 @@
           "source": {
             "type": "string"
           },
+          "source_tier": {
+            "type": "string",
+            "enum": [
+              "官方一手",
+              "知名作者",
+              "技术社区",
+              "论文复现"
+            ]
+          },
           "axis": {
             "type": "string",
             "enum": [
-              "Token",
-              "耗时",
-              "质量",
+              "省Token",
+              "降耗时",
+              "提质量",
               "综合"
             ]
           },
@@ -58,9 +67,10 @@
             "type": "string",
             "enum": [
               "独立实测",
+              "官方实测",
               "作者自测",
               "功能发布",
-              "社区线索"
+              "社区实践"
             ]
           },
           "kind": {
@@ -79,10 +89,57 @@
               "思路"
             ]
           },
-          "importance": {
+          "technical_score": {
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "popularity": {
+            "type": "object",
+            "properties": {
+              "platform": {
+                "type": "string",
+                "enum": [
+                  "HN",
+                  "Reddit",
+                  "X",
+                  "GitHub",
+                  "论坛",
+                  ""
+                ]
+              },
+              "score": {
+                "type": "integer",
+                "minimum": -1
+              },
+              "comments": {
+                "type": "integer",
+                "minimum": -1
+              },
+              "discussion_url": {
+                "type": "string"
+              },
+              "official": {
+                "type": "boolean"
+              },
+              "followers": {
+                "type": "integer",
+                "minimum": -1
+              },
+              "author_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "platform",
+              "score",
+              "comments",
+              "discussion_url",
+              "official",
+              "followers",
+              "author_url"
+            ],
+            "additionalProperties": false
           },
           "backfill": {
             "type": "boolean"
@@ -90,15 +147,16 @@
           "summary": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 52
+            "maxLength": 85
           },
           "section": {
             "type": "string",
             "enum": [
-              "高星",
-              "高增长",
-              "新秀",
+              "成熟底座",
+              "飙升热项",
+              "新锐工具",
               "编排",
+              "调度",
               "底座"
             ]
           },
@@ -121,17 +179,21 @@
           "created": {
             "type": "string"
           },
-          "coding_task": {
+          "domain": {
             "type": "string",
             "enum": [
-              "代码检索",
-              "代码生成",
-              "代码修改",
-              "测试验证",
-              "代码审查",
-              "开发环境",
-              "编程任务调度"
+              "多Agent编排",
+              "任务模型调度",
+              "上下文与Token",
+              "缓存与推理加速",
+              "工具与沙箱执行",
+              "记忆与检索",
+              "评测与可观测",
+              "Coding Agent"
             ]
+          },
+          "opened_at": {
+            "type": "string"
           }
         },
         "required": [
@@ -144,11 +206,13 @@
           "url",
           "reference",
           "source",
+          "source_tier",
           "axis",
           "evidence",
           "kind",
           "level",
-          "importance",
+          "technical_score",
+          "popularity",
           "backfill",
           "summary",
           "section",
@@ -156,7 +220,8 @@
           "gain",
           "period",
           "created",
-          "coding_task"
+          "domain",
+          "opened_at"
         ],
         "additionalProperties": false
       }

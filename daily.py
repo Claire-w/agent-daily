@@ -16,17 +16,33 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
-from collect import ROOT, research
+from collect import NEWS_DAYS, ROOKIE_DAYS, ROOT, _infer_platform, is_noise_repo, research
 import source_pool
 
 TZ = ZoneInfo("Asia/Shanghai")
-STATE = ROOT/'state'
+STATE = ROOT / 'state'
 HOOK = r'https://open\.feishu\.cn/open-apis/bot/v2/hook/[a-zA-Z0-9_-]{16,100}'
+
+PROJECTS_MIN, PROJECTS_MAX = 3, 6
+NEWS_MIN, NEWS_MAX = 4, 8
+EXTRA_SCORE_FLOOR = 75
+CORE_AXES = ('省Token', '降耗时', '提质量')
+HOT = {'成熟底座', '飙升热项', '新锐工具'}
+RISING = {'飙升热项', '新锐工具'}
+INFRA = {'编排', '调度', '底座'}
+PLATFORMS = {'HN', 'Reddit', 'X', 'GitHub', '论坛'}
+CREDIBILITY = {
+    '独立实测': '★★★ 独立实测',
+    '官方实测': '★★☆ 官方实测',
+    '作者自测': '★★☆ 作者自测',
+    '功能发布': '★☆☆ 功能发布',
+    '社区实践': '★☆☆ 社区实践',
+}
 
 
 def config():
     data = {}
-    path = ROOT/'.env'
+    path = ROOT / '.env'
     if path.exists():
         if path.stat().st_mode & 0o077:
             raise RuntimeError("请执行 chmod 600 .env")
@@ -34,8 +50,8 @@ def config():
             k, _, v = line.partition('=')
             if k in ('FEISHU_WEBHOOK', 'FEISHU_SECRET'):
                 data[k] = v.strip()
-    data.update({k:v for k,v in os.environ.items() if k in ('FEISHU_WEBHOOK','FEISHU_SECRET')})
-    if not re.fullmatch(HOOK, data.get('FEISHU_WEBHOOK','')):
+    data.update({k: v for k, v in os.environ.items() if k in ('FEISHU_WEBHOOK', 'FEISHU_SECRET')})
+    if not re.fullmatch(HOOK, data.get('FEISHU_WEBHOOK', '')):
         raise RuntimeError("请检查 .env 中的 FEISHU_WEBHOOK")
     return data
 
@@ -47,13 +63,13 @@ def clean(text, limit):
 
 
 def link(value):
-    if not isinstance(value,str) or not re.fullmatch(r'https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/[^\s<>]{0,330}',value):
+    if not isinstance(value, str) or not re.fullmatch(r'https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/[^\s<>]{0,330}', value):
         return ''
     u = urllib.parse.urlsplit(value)
     if u.hostname in ('open.feishu.cn', 'localhost') or '/bot/v2/hook/' in value:
         return ''
-    query = [(k,v) for k,v in urllib.parse.parse_qsl(u.query) if not k.lower().startswith(('utm_', 'fbclid','gclid'))]
-    return urllib.parse.urlunsplit(('https',u.hostname,u.path.rstrip('/') or '/',urllib.parse.urlencode(query),''))
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(u.query) if not k.lower().startswith(('utm_', 'fbclid', 'gclid'))]
+    return urllib.parse.urlunsplit(('https', u.hostname, u.path.rstrip('/') or '/', urllib.parse.urlencode(query), ''))
 
 
 def eligible_topic(item):
@@ -69,20 +85,102 @@ def eligible_topic(item):
                          item['change'], re.I)
 
 
-PROJECTS = 3
-NEWS = 4
-SIZE = PROJECTS + NEWS
-HOT = {'高星', '高增长', '新秀'}
-INFRA = {'编排', '底座'}
+def popularity(raw):
+    """Count only signals accompanied by a public evidence link."""
+    if not isinstance(raw, dict):
+        raw = {}
+    discussion_url = link(raw.get('discussion_url'))
+    author_url = link(raw.get('author_url'))
+
+    def count(key, url):
+        value = raw.get(key)
+        return value if url and type(value) is int and value >= 0 else -1
+
+    comments = count('comments', discussion_url)
+    score = count('score', discussion_url)
+    raw_platform = raw.get('platform', '')
+    platform = raw_platform if discussion_url and raw_platform in PLATFORMS else (
+        _infer_platform(discussion_url) if discussion_url else ''
+    )
+    followers = count('followers', author_url)
+    official = bool(author_url) and raw.get('official') is True
+    return dict(
+        platform=platform,
+        score=score,
+        comments=comments,
+        discussion_url=discussion_url,
+        official=official,
+        followers=followers,
+        author_url=author_url,
+    )
+
+
+def engagement_value(heat):
+    comments = heat.get('comments', -1)
+    score = heat.get('score', -1)
+    if comments >= 0 and score >= 0:
+        return round(comments + 0.25 * score, 4)
+    if comments >= 0:
+        return float(comments)
+    if score >= 0:
+        return round(0.25 * score, 4)
+    return -1
+
+
+def percentile_ranks(values):
+    """Normalize average ranks from 0 to 1. Unknown counts are excluded upstream."""
+    ranks = {}
+    below = 0
+    for value, tied in sorted(Counter(values).items()):
+        if value == 0:
+            ranks[value] = 0.0
+        elif len(values) == 1:
+            ranks[value] = 0.5
+        else:
+            ranks[value] = (below + (tied - 1) / 2) / (len(values) - 1)
+        below += tied
+    return ranks
+
+
+def score_news(news):
+    engagements = [engagement_value(i['popularity']) for i in news]
+    valid_eng = sorted(v for v in engagements if v >= 0)
+    eng_ranks = percentile_ranks(valid_eng)
+
+    followers_vals = [i['popularity']['followers'] for i in news]
+    valid_followers = sorted(v for v in followers_vals if v >= 0)
+    follower_ranks = percentile_ranks(valid_followers)
+
+    pool = {
+        'size': len(news),
+        'engagement': valid_eng,
+        'comments': sorted(i['popularity']['comments'] for i in news if i['popularity']['comments'] >= 0),
+        'scores': sorted(i['popularity']['score'] for i in news if i['popularity']['score'] >= 0),
+        'followers': valid_followers,
+    }
+    for item, eng in zip(news, engagements):
+        heat = item['popularity']
+        heat['discussion_points'] = round(12 * eng_ranks.get(eng, 0), 4)
+        heat['author_points'] = round(5 * follower_ranks.get(heat['followers'], 0), 4)
+        heat['official_points'] = 3.0 if heat['official'] else 0.0
+        item['importance'] = round(
+            0.80 * item['technical_score']
+            + heat['discussion_points']
+            + heat['author_points']
+            + heat['official_points'],
+            4,
+        )
+    return pool
 
 
 def rank(item):
-    return (-item['importance'], -date.fromisoformat(item['date']).toordinal(), item['event'])
+    official = item.get('popularity', {}).get('official', False)
+    return (-item['importance'], -date.fromisoformat(item['date']).toordinal(), -official, item['event'])
 
 
 def keys(item):
-    result = {item[k].casefold() for k in ('event','url','title')}
-    for url in (item['url'],item.get('reference','')):
+    result = {item[k].casefold() for k in ('event', 'url', 'title')}
+    for url in (item['url'], item.get('reference', '')):
         ident = source_pool.identify(url)
         if ident and ident.startswith('repo:'):
             result.add(ident)
@@ -91,152 +189,339 @@ def keys(item):
 
 def use_snapshot(i, report, day):
     # A changing repository counter is not a valid base for a different snapshot.
-    if i['section']!='高增长' or i['period'] not in ('daily','weekly'):
+    if i['section'] != '飙升热项' or i['period'] not in ('daily', 'weekly'):
         return
-    rows=report.get('trending',{}).get(i['period'])
-    if not isinstance(rows,list):
+    rows = report.get('trending', {}).get(i['period'])
+    if not isinstance(rows, list):
         return
     for row in rows:
-        if len(row)==4 and i['url'].casefold()=='https://github.com/'+row[1].casefold() and row[3]>0:
-            i.update(stars=row[3],gain=row[0],date=day.isoformat(),backfill=False,
-                     reference='https://github.com/trending?since='+i['period'])
+        if len(row) == 4 and i['url'].casefold() == 'https://github.com/' + row[1].casefold() and row[3] > 0:
+            i.update(
+                stars=row[3],
+                gain=row[0],
+                date=day.isoformat(),
+                backfill=False,
+                reference='https://github.com/trending?since=' + i['period'],
+            )
             return
 
 
-def project_valid(i, day):
-    if i['level']!='项目' or i['kind']!='工具' or i['stars']<2:
-        return False
-    if not re.fullmatch(r'https://github\.com/[\w-]+/[\w.-]+', i['url'], re.ASCII):
-        return False
-    if not (source_pool.identify(i['url']) or '').startswith('repo:'):
-        return False
-    if i['section']=='高增长':
-        if i['period'] not in ('daily','weekly') or not i['reference'] or i['reference']==i['url']:
-            return False
-        if not 0 < i['gain'] < i['stars']:
-            return False
-        return growth_rate(i) >= (1 if i['period']=='daily' else 5)
-    if i['section']=='高星':
-        return i['stars']>=1000
+def rookie_valid(i, report, day):
+    """Verify open-source newcomers within ROOKIE_DAYS with real traction and license proof."""
     try:
-        return 0 <= (day-date.fromisoformat(i['created'])).days < 30
-    except ValueError:
+        observed = datetime.fromisoformat(report['observed_at'])
+        opened = datetime.fromisoformat(i['opened_at'])
+        created = date.fromisoformat(i['created'])
+    except (KeyError, ValueError, TypeError):
         return False
+    if not observed.tzinfo or not opened.tzinfo or observed.astimezone(TZ).date() != day:
+        return False
+    start = observed - timedelta(days=ROOKIE_DAYS)
+    if not start <= opened <= observed or created > opened.astimezone(TZ).date():
+        return False
+    if not i['reference'] or i['reference'] == i['url']:
+        return False
+    for hit in report.get('new_projects', {}).get('新锐', []):
+        if i['url'].casefold() == 'https://github.com/' + hit['repo'].casefold():
+            timestamp = datetime.fromisoformat(hit['created'])
+            if not timestamp.tzinfo or not start <= timestamp <= opened:
+                return False
+            i['created'] = timestamp.astimezone(TZ).date().isoformat()
+            i['stars'] = hit['total_stars']
+            if i['gain'] <= 0:
+                i['gain'] = hit['total_stars']
+            break
+    else:
+        if created > start.astimezone(TZ).date() and i['gain'] <= 0:
+            i['gain'] = i['stars']
+    if i['stars'] < 20:
+        return False
+    i.update(date=day.isoformat(), backfill=False)
+    return 0 <= i['gain'] <= i['stars']
 
 
 def growth_rate(i):
-    return 100*i['gain']/(i['stars']-i['gain'])
+    return 100 * i['gain'] / (i['stars'] - i['gain'])
 
 
-def select(report, day, history):
+def project_valid(i, day, report):
+    if i['level'] != '项目' or i['kind'] != '工具' or i['stars'] < 1:
+        return False
+    if not re.fullmatch(r'https://github\.com/[\w-]+/[\w.-]+', i['url'], re.ASCII):
+        return False
+    ident = source_pool.identify(i['url']) or ''
+    if not ident.startswith('repo:'):
+        return False
+    repo_slug = i['url'].removeprefix('https://github.com/')
+    if is_noise_repo(repo_slug, i['title'] + ' ' + i['summary']):
+        return False
+    if i['section'] == '飙升热项':
+        if i['period'] not in ('daily', 'weekly') or not i['reference'] or i['reference'] == i['url']:
+            return False
+        if not 0 < i['gain'] < i['stars']:
+            return False
+        return growth_rate(i) >= (1 if i['period'] == 'daily' else 5) or i['gain'] >= 300
+    if i['section'] == '成熟底座':
+        return i['stars'] >= 1000
+    return rookie_valid(i, report, day)
+
+
+def news_priority(item):
+    score, published, official, event = rank(item)
+    if item['backfill']:
+        return (1, published, score, official, event)
+    return (0, score, published, official, event)
+
+
+def candidates(report, day, history):
     if not report.get('coverage'):
         raise RuntimeError("未完成实时检索，停止生成")
-    spec = json.loads((ROOT/'schema.json').read_text())['properties']['items']['items']['properties']
+    spec = json.loads((ROOT / 'schema.json').read_text())['properties']['items']['items']['properties']
     seen = {v.casefold() for row in history for v in row}
     projects, news = [], []
     for item in report['items']:
-        if not isinstance(item,dict) or not all(isinstance(item.get(k),str) for k,s in spec.items() if s["type"]=="string"):
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k, s in spec.items() if s["type"] == "string"):
             continue
-        if any('enum' in s and item[k] not in s['enum'] for k,s in spec.items()):
+        if any('enum' in s and item[k] not in s['enum'] for k, s in spec.items()):
             continue
-        if any(type(item.get(k)) is not int or item[k]<0 for k in ('stars','gain','importance')):
+        if any(type(item.get(k)) is not int or item[k] < 0 for k in ('stars', 'gain')):
             continue
         try:
-            age = (day-date.fromisoformat(item['date'])).days
+            age = (day - date.fromisoformat(item['date'])).days
         except ValueError:
             continue
-        if not 1 <= item['importance'] <= 100 or type(item.get('backfill')) is not bool:
+        technical = item.get('technical_score', item.get('importance'))
+        if type(technical) is not int or not 1 <= technical <= 100 or type(item.get('backfill')) is not bool:
             continue
-        if not 0 <= age < 30 or not re.fullmatch('[a-zA-Z0-9._-]{3,120}',item['event']):
+        if not 0 <= age < 30 or not re.fullmatch('[a-zA-Z0-9._-]{3,120}', item['event']):
             continue
-        i = {k:clean(item[k],n) for k,n in [('source',145),('title',60),('impact',130),('test',90),('change',110),('summary',53)]}
+        i = {k: clean(item[k], n) for k, n in [
+            ('source', 145), ('title', 70), ('impact', 110), ('test', 100), ('change', 120), ('summary', 86),
+        ]}
         i['url'] = link(item['url'])
-        if not all(i.values()) or len(i['summary'])>52 or not eligible_topic(i):
+        if not all(i.values()) or len(i['summary']) > 85 or not eligible_topic(i):
             continue
-        i.update({k:item[k] for k in ('date','axis','kind','evidence','event','level','section','coding_task',
-                                      'stars','gain','period','created','importance')})
+        i.update({k: item[k] for k in (
+            'date', 'axis', 'kind', 'evidence', 'event', 'level', 'section', 'domain',
+            'source_tier', 'stars', 'gain', 'period', 'created', 'opened_at',
+        )})
+        i['technical_score'] = technical
+        i['importance'] = technical
         i['reference'] = link(item['reference'])
-        i['backfill'] = item['backfill'] or age>2
         if seen & keys(i):
             continue
         if i['section'] in HOT:
-            use_snapshot(i,report,day)
-            if project_valid(i,day):
-                i['source']=i['url'].removeprefix('https://github.com/')
+            i['backfill'] = item['backfill'] or age > 2
+            use_snapshot(i, report, day)
+            if project_valid(i, day, report):
+                i['source'] = i['url'].removeprefix('https://github.com/')
                 projects.append(i)
-        elif i['level'] in ('架构','思路'):
-            if i['kind']=='论文' and (i['backfill'] or not i['reference'] or
-                    i['reference']==i['url'] or i['evidence']!='独立实测'):
+        elif i['section'] in INFRA and i['level'] in ('架构', '思路'):
+            i['popularity'] = popularity(item.get('popularity'))
+            i['backfill'] = age >= NEWS_DAYS
+            if i['kind'] == '论文' and (i['backfill'] or not i['reference'] or
+                    i['reference'] == i['url'] or i['evidence'] != '独立实测'):
                 continue
             news.append(i)
 
-    def priority(i):
-        age = (day-date.fromisoformat(i['date'])).days
-        return (0 if not i['backfill'] else 1 if age<7 else 2, *rank(i))
+    # Count each post once, before applying source limits and the four slots.
+    unique, used = [], set()
+    for item in sorted(news, key=lambda i: news_priority(i)[:-1]):
+        identity = {item[k].casefold() for k in ('event', 'title', 'url')}
+        if not used.intersection(identity):
+            unique.append(item)
+            used.update(identity)
+    return projects, unique
 
-    # Try alternative project sets when an overlapping repository would block the news quota.
-    projects.sort(key=priority)
-    news.sort(key=priority)
-    best, quality = [], ()
-    for count in range(min(PROJECTS,len(projects)), -1, -1):
-        if count+NEWS<len(best):
+
+def _prune_projects(projects, limit=12):
+    if len(projects) <= limit:
+        return list(projects)
+    picked, seen = [], set()
+
+    def add(item):
+        key = item['event'].casefold()
+        if key not in seen and len(picked) < limit:
+            seen.add(key)
+            picked.append(item)
+
+    for section in ('成熟底座', '飙升热项', '新锐工具'):
+        for item in projects:
+            if item['section'] == section:
+                add(item)
+                break
+    for axis in CORE_AXES:
+        for item in projects:
+            if item['axis'] == axis:
+                add(item)
+                break
+    for item in projects:
+        add(item)
+    return picked
+
+
+def _pick_articles(news, used_keys, covered_axes):
+    fresh = [i for i in news if not i['backfill']]
+    old = [i for i in news if i['backfill']]
+    articles = []
+    sources = Counter()
+    used = set(used_keys)
+
+    def can_add(item):
+        name = item['source'].casefold()
+        if sources[name] >= 2 or used & keys(item):
+            return False
+        if item['kind'] == '论文' and any(j['kind'] == '论文' for j in articles):
+            return False
+        return True
+
+    def add(item):
+        articles.append(item)
+        sources[item['source'].casefold()] += 1
+        used.update(keys(item))
+
+    # 1. Seed fresh articles to hit each core axis (省Token / 降耗时 / 提质量).
+    for axis in CORE_AXES:
+        if len(articles) >= NEWS_MAX:
             break
-        for group in combinations(projects,count):
-            used=set()
+        if any(i['axis'] == axis for i in articles):
+            continue
+        for item in fresh:
+            if item['axis'] == axis and can_add(item):
+                add(item)
+                break
+
+    # 2. Fill remaining fresh slots up to NEWS_MAX (enforce quality floor beyond NEWS_MIN).
+    for item in fresh:
+        if len(articles) >= NEWS_MAX:
+            break
+        if not can_add(item):
+            continue
+        if len(articles) >= NEWS_MIN and item['technical_score'] < EXTRA_SCORE_FLOOR:
+            continue
+        add(item)
+
+    # 3. If a core axis is still missing across the whole report, allow at most one high-score backfill per missing axis.
+    missing_axes = [a for a in CORE_AXES if a not in covered_axes and not any(i['axis'] == a for i in articles)]
+    for axis in missing_axes:
+        if len(articles) >= NEWS_MAX:
+            break
+        for item in old:
+            if item['axis'] == axis and item['technical_score'] >= EXTRA_SCORE_FLOOR and can_add(item):
+                add(item)
+                break
+
+    # 4. Guarantee minimum NEWS_MIN using backfill if needed.
+    for item in old:
+        if len(articles) >= NEWS_MIN:
+            break
+        if can_add(item):
+            add(item)
+
+    return articles
+
+
+def select(report, day, history, *, retained=None):
+    projects, news = candidates(report, day, history)
+    if retained is not None:
+        retained.extend(projects + news)
+    report['popularity_pool'] = score_news(news)
+
+    def project_priority(i):
+        age = (day - date.fromisoformat(i['date'])).days
+        return (0 if not i['backfill'] else 1 if age < 7 else 2, *rank(i))
+
+    projects.sort(key=project_priority)
+    news.sort(key=news_priority)
+    pool = _prune_projects(projects, 12)
+    best, quality = [], ()
+    max_proj = min(PROJECTS_MAX, len(pool))
+    for count in range(max_proj, -1, -1):
+        for group in combinations(pool, count):
+            used = set()
             for i in group:
                 if used & keys(i):
                     break
                 used.update(keys(i))
             else:
-                articles=[]
-                sources=Counter()
-                for i in news:
-                    name=i['source'].casefold()
-                    if sources[name]>=2 or used & keys(i):
+                if count > PROJECTS_MIN:
+                    low = [i for i in group if i['technical_score'] < EXTRA_SCORE_FLOOR]
+                    # Only allow sub-floor projects beyond PROJECTS_MIN if they provide a unique core axis.
+                    if any(sum(1 for j in group if j['axis'] == i['axis']) > 1 or i['axis'] not in CORE_AXES for i in low):
                         continue
-                    if i['kind']=='论文' and any(j['kind']=='论文' for j in articles):
-                        continue
-                    articles.append(i)
-                    sources[name]+=1
-                    used.update(keys(i))
-                    if len(articles)==NEWS:
-                        break
-                choice=sorted(group,key=rank)+sorted(articles,key=rank)
-                score=(len(choice),count,len({i['section'] for i in group}),
-                       -sum(priority(i)[0] for i in choice),sum(i['importance'] for i in choice))
-                if score>quality:
-                    best,quality=choice,score
+                group_axes = {i['axis'] for i in group}
+                articles = _pick_articles(news, used, group_axes)
+                choice = sorted(group, key=rank) + sorted(articles, key=rank)
+                complete = (PROJECTS_MIN <= count <= PROJECTS_MAX and NEWS_MIN <= len(articles) <= NEWS_MAX)
+                min_filled = min(count, PROJECTS_MIN) + min(len(articles), NEWS_MIN)
+                total_axes = len(({i['axis'] for i in choice}) & set(CORE_AXES))
+                section_axes = (
+                    len(group_axes & set(CORE_AXES))
+                    + len(({i['axis'] for i in articles}) & set(CORE_AXES))
+                )
+                mature = sum(1 for i in group if i['section'] == '成熟底座')
+                rising = sum(1 for i in group if i['section'] in RISING)
+                tier_penalty = (max(0, 1 - mature) + max(0, 2 - rising)) if count >= PROJECTS_MIN else 0
+                score = (
+                    0 if complete else 1,
+                    -min_filled,
+                    -total_axes,
+                    -section_axes,
+                    tier_penalty,
+                    sum(i['backfill'] for i in articles),
+                    -len(choice),
+                    sum(project_priority(i)[0] for i in group),
+                    -round(sum(i['importance'] for i in articles), 4),
+                    -sum(i['importance'] for i in group),
+                    tuple(news_priority(i) for i in articles),
+                )
+                if not quality or score < quality:
+                    best, quality = choice, score
     return best
 
 
 def require_complete(items):
     hot = [i for i in items if i.get('section') in HOT]
     news = [i for i in items if i.get('section') in INFRA]
-    if len(hot)!=PROJECTS or len(news)!=NEWS:
-        raise RuntimeError(f"热点项目 {len(hot)}/3，编排与底座 {len(news)}/4，停止发布")
-    if items!=sorted(hot,key=rank)+sorted(news,key=rank):
+    if not (PROJECTS_MIN <= len(hot) <= PROJECTS_MAX) or not (NEWS_MIN <= len(news) <= NEWS_MAX):
+        raise RuntimeError(
+            f"开源项目 {len(hot)}/{PROJECTS_MIN}-{PROJECTS_MAX}，"
+            f"技术动态 {len(news)}/{NEWS_MIN}-{NEWS_MAX}，停止发布"
+        )
+    if items != sorted(hot, key=rank) + sorted(news, key=rank):
         raise RuntimeError("日报未按栏目和重要性排序，停止发布")
-    used=set()
+    used = set()
     for item in items:
         if used & keys(item):
             raise RuntimeError('重复项目或事件，停止发布')
         used.update(keys(item))
 
 
+def fmt_num(n):
+    if n >= 10000:
+        return f'{n / 1000:.1f}k'
+    return f'{n:,}'
+
+
 def signal(i):
-    if i['section']=='高增长':
-        period='日' if i['period']=='daily' else '周'
-        return f"高增长 · {period}增 {i['gain']:,} ★，约 +{growth_rate(i):.1f}%"
-    if i['section']=='新秀':
-        return f"新秀 · {i['stars']:,} ★ · {i['created'][5:]} 创建"
-    return f"高星 · {i['stars']:,} ★"
+    if i['section'] == '飙升热项':
+        period = '日' if i['period'] == 'daily' else '周'
+        return f"飙升热项 · {period}增 +{i['gain']:,} ★（+{growth_rate(i):.1f}%，总 {fmt_num(i['stars'])} ★）"
+    if i['section'] == '新锐工具':
+        opened = datetime.fromisoformat(i['opened_at']).astimezone(TZ)
+        return f"新锐工具 · {opened:%m-%d} 开源 · {fmt_num(i['stars'])} ★"
+    return f"成熟底座 · {fmt_num(i['stars'])} ★"
+
+
+def credibility(evidence):
+    return CREDIBILITY.get(evidence, plain(evidence))
 
 
 def plain(value):
     # Keep formatting, links and mentions under the renderer's control.
     return ' '.join(value.split()).translate(str.maketrans({
-        '<':'＜', '>':'＞', '[':'［', ']':'］', '*':'＊', '`':'｀',
-        '\\':'＼', '|':'｜', '~':'～', '@':'＠', '#':'＃'
+        '<': '＜', '>': '＞', '[': '［', ']': '］', '*': '＊', '`': '｀',
+        '\\': '＼', '|': '｜', '~': '～', '@': '＠', '#': '＃',
     }))
 
 
@@ -248,92 +533,139 @@ def markdown_link(label, url):
     return f'[{plain(label)}]({safe})'
 
 
+def news_heat(i):
+    heat = i.get('popularity') or {}
+    parts = []
+    disc_url = heat.get('discussion_url', '')
+    if disc_url:
+        platform = heat.get('platform') or _infer_platform(disc_url) or '讨论'
+        metrics = []
+        if type(heat.get('score')) is int and heat['score'] >= 0:
+            metrics.append(f"{fmt_num(heat['score'])}赞")
+        if type(heat.get('comments')) is int and heat['comments'] >= 0:
+            metrics.append(f"{fmt_num(heat['comments'])}评")
+        label = f"{platform} {'/'.join(metrics)}" if metrics else f"{platform} 讨论"
+        parts.append(markdown_link(label, disc_url))
+    author_url = heat.get('author_url', '')
+    followers = heat.get('followers', -1)
+    if author_url and type(followers) is int and followers >= 0:
+        host = (urllib.parse.urlsplit(author_url).hostname or '').lower().removeprefix('www.')
+        site = 'GitHub' if host == 'github.com' else 'X' if host in ('x.com', 'twitter.com') else '主页'
+        parts.append(markdown_link(f"{site} {fmt_num(followers)}关注", author_url))
+    return ' · '.join(parts) if parts else '暂无公开讨论热度'
+
+
 def render(report, day):
     items = report['items']
-    edition = plain(report.get('edition',''))
-    title = ' · '.join(filter(None, ('Coding Agent 技术日报',edition,str(day))))
-    blocks = ['# '+title]
-    for sections, heading in ((HOT,'GitHub 热点项目'),(INFRA,'编排与底座动态')):
-        group = [i for i in report['items'] if i['section'] in sections]
+    edition = plain(report.get('edition', ''))
+    title = ' · '.join(filter(None, ('Agent 底座与编排技术日报', edition, str(day))))
+    blocks = ['# ' + title]
+    hot = [i for i in items if i['section'] in HOT]
+    news = [i for i in items if i['section'] in INFRA]
+    if items:
+        axis_counts = Counter(i['axis'] for i in items)
+        axis_parts = [f"{a} {axis_counts[a]}" for a in CORE_AXES]
+        if axis_counts['综合']:
+            axis_parts.append(f"综合 {axis_counts['综合']}")
+        blocks.append(f"**关注点命中**：{' · '.join(axis_parts)}（项目 {len(hot)} · 动态 {len(news)}）")
+    for sections, heading in ((HOT, '开源底座与热门项目'), (INFRA, '编排、调度与底座动态')):
+        group = [i for i in items if i['section'] in sections]
         if group:
             blocks.append(f'**{heading} · {len(group)}**')
-        for idx,i in enumerate(group,1):
+        for idx, i in enumerate(group, 1):
             summary = i['summary']
-            if not summary.strip() or len(summary)>52:
-                raise RuntimeError('摘要应为 1 至 52 字的完整短句')
-            source = markdown_link(i['source'],i['url'])
-            if i['section'] in HOT:
-                label = signal(i)
-                if i['section']=='高增长':
-                    label = markdown_link(label,i['reference'])
-            else:
-                label = f"{i['section']} · {plain(i['evidence'])}"
-                if i.get('reference'):
-                    source += ' · ' + markdown_link('佐证',i['reference'])
+            if not summary.strip() or len(summary) > 85:
+                raise RuntimeError('摘要应为 1 至 85 字的完整短句')
+            impact = i.get('impact', '').strip()
+            badge = f"【{plain(i['axis'])} · {plain(i['section'])}】"
+            source = markdown_link(i['source'], i['url'])
+            cred = credibility(i['evidence'])
             tag = ' · 近期补选' if i.get('backfill') else ''
-            blocks.append(f"**{idx}. {plain(i['title'])}**<br>\n"
-                          f"{plain(summary)}<br>\n"
-                          f"{source} · {label} · {i['date'][5:]}{tag}")
+            if i['section'] in HOT:
+                sig = signal(i)
+                if i['section'] in RISING and i.get('reference'):
+                    sig = markdown_link(sig, i['reference'])
+                meta = f"{source} · {sig} · {plain(i['domain'])} · {cred} · {i['date'][5:]}{tag}"
+            else:
+                tier = plain(i.get('source_tier', '技术社区'))
+                if i.get('reference'):
+                    source += ' · ' + markdown_link('佐证', i['reference'])
+                heat = news_heat(i)
+                meta = f"{tier} · {source} · {cred} · {heat} · {i['date'][5:]}{tag}"
+            lines = [
+                f"**{idx}. {badge}{plain(i['title'])}**",
+                plain(summary),
+            ]
+            if impact:
+                lines.append(f"依据：{plain(impact)}")
+            lines.append(meta)
+            blocks.append('<br>\n'.join(lines))
     return '\n\n'.join(blocks)
 
 
 def payload(message, secret='', timestamp=None):
     title, _, content = message.partition('\n\n')
-    elements = [{'tag':'markdown','content':chunk.replace('<br>\n','\n')}
+    elements = [{'tag': 'markdown', 'content': chunk.replace('<br>\n', '\n')}
                 for chunk in content.split('\n\n') if chunk]
-    card = {'schema':'2.0','config':{'update_multi':True},
-            'header':{'template':'blue','title':{'tag':'plain_text','content':title.removeprefix('# ')}},
-            'body':{'elements':elements}}
-    body = {'msg_type':'interactive','card':card}
+    card = {
+        'schema': '2.0',
+        'config': {'update_multi': True},
+        'header': {'template': 'blue', 'title': {'tag': 'plain_text', 'content': title.removeprefix('# ')}},
+        'body': {'elements': elements},
+    }
+    body = {'msg_type': 'interactive', 'card': card}
     if secret:
         stamp = str(timestamp or int(time.time()))
-        sig = hmac.digest((stamp+'\n'+secret).encode(),b'','sha256')
-        body.update(timestamp=stamp,sign=base64.b64encode(sig).decode())
-    raw = json.dumps(body,ensure_ascii=False).encode()
-    if len(raw)>19000:
+        sig = hmac.digest((stamp + '\n' + secret).encode(), b'', 'sha256')
+        body.update(timestamp=stamp, sign=base64.b64encode(sig).decode())
+    raw = json.dumps(body, ensure_ascii=False).encode()
+    if len(raw) > 19000:
         raise RuntimeError("日报超过消息大小限制")
     return raw
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*args,**kwargs):
+    def redirect_request(self, *args, **kwargs):
         return None
 
 
 def post(message):
     cfg = config()
-    raw = payload(message,cfg.get('FEISHU_SECRET'))
-    req = urllib.request.Request(cfg['FEISHU_WEBHOOK'],data=raw,headers={'Content-Type':'application/json'})
+    raw = payload(message, cfg.get('FEISHU_SECRET'))
+    req = urllib.request.Request(cfg['FEISHU_WEBHOOK'], data=raw, headers={'Content-Type': 'application/json'})
     try:
-        with urllib.request.build_opener(NoRedirect).open(req,timeout=20) as res:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as res:
             result = json.load(res)
     except Exception as exc:
-        raise RuntimeError('飞书请求结果不明，先查群消息再决定是否重试：'+type(exc).__name__) from None
-    code = result.get('code',result.get('StatusCode'))
-    if str(code)!='0':
-        raise RuntimeError('飞书拒绝，错误码 '+(str(code) if str(code).isdigit() else '未知'))
+        raise RuntimeError('飞书请求结果不明，先查群消息再决定是否重试：' + type(exc).__name__) from None
+    code = result.get('code', result.get('StatusCode'))
+    if str(code) != '0':
+        raise RuntimeError('飞书拒绝，错误码 ' + (str(code) if str(code).isdigit() else '未知'))
 
 
 def save(path, data):
-    temp = path.with_suffix(path.suffix+'.tmp')
+    temp = path.with_suffix(path.suffix + '.tmp')
     temp.write_text(data)
     temp.replace(path)
 
 
 def archive(report, day, history):
-    report['items'] = select(report,day,history)
-    if len(report['items'])<SIZE:
-        save(STATE/f'{day}.pending',json.dumps(report['items'],ensure_ascii=False))
+    retained = []
+    report['items'] = select(report, day, history, retained=retained)
+    hot = [i for i in report['items'] if i.get('section') in HOT]
+    news = [i for i in report['items'] if i.get('section') in INFRA]
+    if len(hot) < PROJECTS_MIN or len(news) < NEWS_MIN:
+        save(STATE / f'{day}.pending', json.dumps(retained, ensure_ascii=False))
     require_complete(report['items'])
-    save(STATE/f'{day}.md', render(report,day)+'\n')
-    save(STATE/f'{day}.json', json.dumps(report,ensure_ascii=False,indent=2))
+    save(STATE / f'{day}.md', render(report, day) + '\n')
+    save(STATE / f'{day}.json', json.dumps(report, ensure_ascii=False, indent=2))
 
 
 def history(day):
-    rows=[]
-    for ago in range(1,31):
-        d = day-timedelta(days=ago)
-        marker=STATE/f'{d}.sent'
+    rows = []
+    for ago in range(1, 31):
+        d = day - timedelta(days=ago)
+        marker = STATE / f'{d}.sent'
         if marker.exists():
             rows.extend(json.loads(marker.read_text()))
     return rows
@@ -341,59 +673,59 @@ def history(day):
 
 def run(mode, now):
     day = now.date()
-    target = STATE/f'{day}.json'
-    sent = STATE/f'{day}.sent'
-    if mode=='sources':
-        pool=source_pool.plan(json.loads((ROOT/'sources.json').read_text()),day,STATE)
-        print(json.dumps(pool,ensure_ascii=False,indent=2))
+    target = STATE / f'{day}.json'
+    sent = STATE / f'{day}.sent'
+    if mode == 'sources':
+        pool = source_pool.plan(json.loads((ROOT / 'sources.json').read_text()), day, STATE)
+        print(json.dumps(pool, ensure_ascii=False, indent=2))
         return
     if sent.exists():
         print("今日已推送，跳过")
         return
-    if mode=='prepare':
-        prev=history(day)
+    if mode == 'prepare':
+        prev = history(day)
         # Keep valid candidates if a scheduled retry is needed.
-        pending=STATE/f'{day}.pending'
-        retained=json.loads(pending.read_text()) if pending.exists() else []
-        exclude=[[i['event'],i['title'],i['url'],i.get('section','')] for i in retained]
-        report=research(now,prev[:36],STATE,retry_exclude=exclude)
+        pending = STATE / f'{day}.pending'
+        retained = json.loads(pending.read_text()) if pending.exists() else []
+        exclude = [[i['event'], i['title'], i['url'], i.get('section', '')] for i in retained]
+        report = research(now, prev[:36], STATE, retry_exclude=exclude)
         report['items'].extend(retained)
-        archive(report,day,prev)
+        archive(report, day, prev)
         pending.unlink(missing_ok=True)
-        print(render(report,day))
+        print(render(report, day))
         return
     if not target.exists():
         raise RuntimeError("今日采集未完成，拒绝发送旧稿")
-    report=json.loads(target.read_text())
-    message=render(report,day)
-    if mode=='preview':
+    report = json.loads(target.read_text())
+    message = render(report, day)
+    if mode == 'preview':
         print(message)
         return
     require_complete(report['items'])
     post(message)
-    save(sent,json.dumps([[i['event'],i['title'],i['url']] for i in report['items']],ensure_ascii=False))
+    save(sent, json.dumps([[i['event'], i['title'], i['url']] for i in report['items']], ensure_ascii=False))
     print("飞书已确认接收")
 
 
 def main():
     os.umask(0o077)
-    parser=argparse.ArgumentParser()
-    parser.add_argument('mode',choices=['prepare','preview','send','check','sources'])
-    mode=parser.parse_args().mode
-    if mode=='check':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=['prepare', 'preview', 'send', 'check', 'sources'])
+    mode = parser.parse_args().mode
+    if mode == 'check':
         config()
         print("飞书配置格式正确，未发送")
         return
     STATE.mkdir(exist_ok=True)
-    with (STATE/'lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
-        run(mode,datetime.now(TZ))
+    with (STATE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run(mode, datetime.now(TZ))
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     try:
         main()
     except Exception as exc:
-        msg=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
-        print(msg,file=sys.stderr)
+        msg = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        print(msg, file=sys.stderr)
         sys.exit(1)
