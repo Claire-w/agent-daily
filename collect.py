@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -21,12 +22,15 @@ import source_pool
 ROOT = Path(__file__).resolve().parent
 
 CORE_INFRA = re.compile(
-    r'multi[- ]?agent|agent[- ]?(?:orchestrat|harness|runtime|framework|sandbox|memory|eval|gateway|workflow|ide)'
-    r'|llm[- ]?rout(?:ing|er)|model[- ]?rout(?:ing|er)|ai[- ]?gateway|auto[- ]?rout(?:ing|er)'
-    r'|context[- ]?(?:engineering|compress|compact|manag|window)|token[- ]?(?:optim|reduc|sav|compress|budget)'
-    r'|prompt[- ]?cach|kv[- ]?cach|prefill[- ]?decode|speculative|cascade|tool[- ]?(?:use|call|search)'
-    r'|\bmcp\b|\ba2a\b|orchestrat|sandbox|sub[- ]?agent|worktrees?|\bswarm\b|fleet of (?:bots|agents)|remote runtime|control[- ]?plane|guardrail|observabil'
-    r'|多智能体|多\s*agent|编排|模型路由|任务调度|任务路由|路由|网关|上下文|压缩|缓存|降本|省\s*token|沙箱|底座|评测',
+    r'multi[- ]?agent|agent[- ]?(?:orchestrat|harness|runtime|framework|sandbox|memory|eval|gateway|workflow|ide|workspace|scheduling)'
+    r'|llm[- ]?rout(?:ing|er)|model[- ]?rout(?:ing|er)|ai[- ]?gateway|auto[- ]?rout(?:ing|er)|step[- ]?level rout|model[- ]?cascade'
+    r'|context[- ]?(?:engineering|compress|compact|manag|window|compil)|token[- ]?(?:optim|reduc|sav|compress|budget)'
+    r'|prompt[- ]?cach|prefix[- ]?cach|session[- ]?affinity|failover|hedg(?:ing|ed)|fallback|latency|parallel[- ]?tool'
+    r'|human[- ]?in[- ]?the[- ]?loop|checkpoint|crash[- ]?recovery|interrupt|steering|session[- ]?continuity|workflow[- ]?ux'
+    r'|\bade\b|agentic[- ]?development|skills?[- ]?framework|superpowers|\bgstack\b|\bt3code\b|triage'
+    r'|tool[- ]?(?:use|call|search|consolidat|load)|\bmcp\b|\ba2a\b|orchestrat|sandbox|microvm|sub[- ]?agent|worktrees?|\bswarm\b|handoff'
+    r'|fleet of (?:bots|agents)|remote runtime|control[- ]?plane|guardrail|observabil|state[- ]?machine|\bdag\b|agent[- ]?as[- ]?a[- ]?judge'
+    r'|多智能体|多\s*agent|编排|模型路由|任务调度|任务路由|路由|网关|上下文|压缩|提示词缓存|前缀缓存|降本|省\s*token|降耗时|并发|并行|延迟|沙箱|微虚机|底座|评测|护栏|人机协同|断点续跑|崩溃恢复|工作流体验|工作台|交互范式',
     re.I,
 )
 CODING = re.compile(
@@ -34,20 +38,47 @@ CODING = re.compile(
     re.I,
 )
 MATCH = re.compile(
-    r'agent|harness|token|cache|context|codex|claude code|tool call|inference|mcp|\brag\b|\beval(?:s|uation)?\b'
-    r'|retrieval|rout(?:ing|er)|gateway|tool[- ]?use|memory|sandbox|orchestrat|workflow|multi[- ]?agent'
-    r'|智能体|路由|调度|检索|记忆|工具调用|沙箱|工作流|压缩|上下文|推理|缓存|编排|评测|底座',
+    r'agent|harness|token|prompt[- ]?cache|context|codex|claude code|tool call|mcp|\brag\b|\beval(?:s|uation)?\b'
+    r'|retrieval|rout(?:ing|er)|gateway|tool[- ]?use|memory|sandbox|microvm|orchestrat|workflow|multi[- ]?agent|latency|parallel'
+    r'|智能体|路由|调度|检索|记忆|工具调用|沙箱|工作流|压缩|上下文|缓存|编排|评测|底座|延迟|并发',
+    re.I,
+)
+SELF_HOSTED_INFERENCE = re.compile(
+    r'\b(?:vllm|vllm-omni|vllm-ascend|sglang|llm-d|tensorrt[- ]?llm|trt[- ]?llm|llama\.cpp|lmcache|mlx[- ]?lm|airllm|exllamav2|ktransformers)\b'
+    r'|prefill[- /]?decode|\b1p1d\b|\btepd\b|disaggregat(?:ed|ion)\s+(?:serv|infer|prefill|moe)'
+    r'|\b(?:nvfp4|fp8|fp4|int4|awq|gptq|gguf)\b'
+    r'|cuda\s*graph|aclgraph|pagedattention|flashattention|speculative\s+decod'
+    r'|expert\s+parallel|\beplb\b|tensor\s+parallel|pipeline\s+parallel'
+    r'|\b(?:h100|h200|b200|gb200|gb300|ironwood|tpu|ascend|npu)\b'
+    r'|kv[- ]?cache\s+(?:offload|evict|layout|tier|compress|quant|resilien|transfer|pool)'
+    r'|training\s+control\s+plane|asymmetric\s+self-play|\b(?:rlhf|grpo|dpo)\b|pre-?training\s+cluster'
+    r'|自部署推理|推理引擎|推理框架|多卡集群|算子优化|量化解码|专家并行|预填充分离|显存管理|模型训练框架',
+    re.I,
+)
+HARD_NOISE_REPO = re.compile(
+    r'\bawesome[- _]|free-model|freellmapi|free tokens a month|9router|uncensored-ai|free chatbot'
+    r'|short drama|motion comic|stop-motion|gamedev|blender-anything|3d modeling|video editor|images and videos'
+    r'|paper acceptance|\bpcb\b|i-have-adhd|javaguide|prompt-and-agent-engineering|security-audit-skill|freefall|sculta|worldmonitor',
     re.I,
 )
 NOISE_REPO = re.compile(
-    r'\bawesome[- _]|cursor[- ]?rules|skills?[- ]?(?:pack|collection|list|library|for coding agents)'
+    r'cursor[- ]?rules|skills?[- ]?(?:pack|collection|list|library|for coding agents)'
     r'|slash-command workflows|design vocabulary|ai slop|deslop|microcopy|linkedin|wechat|sprite[- ]?forge'
     r'|game art|launch films|vibe[- ]?trading|trading agent|hacking agent|red team|cats at the bottom|design\.md',
     re.I,
 )
 STRONG_INFRA = re.compile(
-    r'orchestrat|harness|runtime|framework|rout(?:ing|er)|gateway|sandbox|context[- ]?(?:compress|compact|engine)'
-    r'|token[- ]?(?:optim|compress)|kv[- ]?cach|prompt[- ]?cach|\bmcp\b|\ba2a\b|eval(?:uation)?|benchmark|observabil|memory',
+    r'orchestrat|harness|runtime|framework|rout(?:ing|er)|gateway|sandbox|microvm|context[- ]?(?:compress|compact|engine|compil)'
+    r'|token[- ]?(?:optim|compress)|prompt[- ]?cach|\bmcp\b|\ba2a\b|eval(?:uation)?|benchmark|observabil|memory',
+    re.I,
+)
+NOISY_FEEDS = {
+    'OpenAI Forum', 'LangChain Forum', 'Hugging Face Forum',
+    'V2EX', 'InfoQ 中文', '开源中国', '量子位',
+}
+FORUM_SPAM = re.compile(
+    r'\[推广\]|support case #|quota consumed|is that a record\?|unpredictable usage spikes'
+    r'|free ai kanban|best ai agents for|防封|专属福利|minibook|图库|vibephotos|马斯克|code2video|permission to share',
     re.I,
 )
 
@@ -59,22 +90,52 @@ VALID_LICENSES = {
 }
 
 
+def github_token():
+    token = os.environ.get('GITHUB_TOKEN', '').strip()
+    if token:
+        return token
+    path = ROOT / '.env'
+    if path.exists() and not (path.stat().st_mode & 0o077):
+        for line in path.read_text().splitlines():
+            k, _, v = line.partition('=')
+            if k.strip() == 'GITHUB_TOKEN':
+                return v.strip()
+    return ''
+
+
 def github_headers():
     headers = {'User-Agent': 'AgentDaily/1.0'}
-    token = os.environ.get('GITHUB_TOKEN', '').strip()
+    token = github_token()
     if token:
         headers['Authorization'] = 'Bearer ' + token
     return headers
 
 
-def is_noise_repo(name, desc, topics=()):
+def is_self_hosted_inference(text):
+    """Reject self-hosted model serving/inference engine/GPU cluster optimizations out of API-agent scope."""
+    return bool(SELF_HOSTED_INFERENCE.search(text or ''))
+
+
+TRUSTED_WORKFLOW_OWNERS = {
+    'mattpocock', 'obra', 'garrytan', 'stablyai', 'pingdotgg', 'paperclipai',
+    'multica-ai', 'affaan-m', 'anthropics', 'openai', 'google', 'vercel', 'langchain-ai',
+}
+
+
+def is_noise_repo(name, desc, topics=(), stars=0, extra_owners=()):
     text = ' '.join([name, desc, *topics])
-    if NOISE_REPO.search(text) and not STRONG_INFRA.search(text):
+    if is_self_hosted_inference(text) or HARD_NOISE_REPO.search(text):
         return True
-    repo_part = name.split('/')[-1]
+    parts = name.split('/')
+    owner = parts[0].lower() if len(parts) >= 2 else ''
+    repo_part = parts[-1]
+    trusted_owners = TRUSTED_WORKFLOW_OWNERS | {o.lower() for o in extra_owners}
+    trusted = owner in trusted_owners or (isinstance(stars, int) and stars >= 10000)
+    if NOISE_REPO.search(text) and not STRONG_INFRA.search(text) and not trusted:
+        return True
     if re.match(r'^awesome[-_.]', repo_part, re.I):
         return True
-    if re.fullmatch(r'(?:[\w-]*[-_])?skills?$', repo_part, re.I) and not STRONG_INFRA.search(desc):
+    if re.fullmatch(r'(?:[\w-]*[-_])?skills?$', repo_part, re.I) and not STRONG_INFRA.search(desc) and not trusted:
         return True
     return False
 
@@ -84,26 +145,49 @@ def news_start(now):
     return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=NEWS_DAYS - 1)
 
 
+def _url_is_stale(url, start):
+    match = re.search(r'/(20\d{2})/(0[1-9]|1[0-2])(?:/(0[1-9]|[12]\d|3[01]))?/', url)
+    if not match:
+        return False
+    year, month, day_s = int(match.group(1)), int(match.group(2)), match.group(3)
+    try:
+        url_dt = datetime(year, month, int(day_s) if day_s else 28, tzinfo=start.tzinfo)
+    except ValueError:
+        return False
+    return url_dt < start - timedelta(days=14)
+
+
 def parse(raw, name, now):
     release = bool(re.fullmatch(r'[\w.-]+/[\w.-]+', name))
     start = now - timedelta(hours=48) if release else news_start(now)
     if b'<!ENTITY' in raw.upper():
         raise ValueError("entity")
-    tree = ET.fromstring(raw)
+    cleaned = re.sub(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]', b'', raw)
+    tree = ET.fromstring(cleaned)
     entries = tree.findall('.//{*}item') + tree.findall('.//{*}entry')
     if not entries:
         raise ValueError("empty feed")
     rows = []
+    noisy = name in NOISY_FEEDS
     for entry in entries:
         def read(tag):
             return (entry.findtext('{*}' + tag) or '').strip()
         try:
-            stamp = read('published') or read('updated') or read('date')
-            if not stamp and not read('pubDate') and name == '美团技术团队':
-                match = re.match(r'https://tech\.meituan\.com/(\d{4}/\d{2}/\d{2})/', read('link'))
-                if match:
-                    stamp = match[1].replace('/', '-') + 'T00:00:00+08:00'
-            dt = datetime.fromisoformat(stamp) if stamp else parsedate_to_datetime(read('pubDate'))
+            pub = read('published')
+            pub_date = read('pubDate')
+            if pub:
+                dt = datetime.fromisoformat(pub)
+            elif pub_date:
+                dt = parsedate_to_datetime(pub_date)
+            else:
+                stamp = read('updated') or read('date')
+                if not stamp and name == '美团技术团队':
+                    match = re.match(r'https://tech\.meituan\.com/(\d{4}/\d{2}/\d{2})/', read('link'))
+                    if match:
+                        stamp = match[1].replace('/', '-') + 'T00:00:00+08:00'
+                if not stamp:
+                    continue
+                dt = datetime.fromisoformat(stamp)
             if not dt.tzinfo or not start <= dt <= now:
                 continue
         except (ValueError, TypeError, OverflowError):
@@ -113,15 +197,23 @@ def parse(raw, name, now):
         title = ' '.join(read('title').split())[:135]
         if not url or not url.startswith('https://') or len(url) > 300:
             continue
+        if not release and _url_is_stale(url, start):
+            continue
         if release:
             if re.search(r'alpha|nightly|canary', title, re.I):
                 continue
         else:
-            snippet = title + ' ' + read('description')[:240] + ' ' + read('summary')[:240]
-            if not CORE_INFRA.search(snippet) and not CODING.search(title) and not MATCH.search(snippet):
+            snippet = title + ' ' + read('description')[:260] + ' ' + read('summary')[:260]
+            if is_self_hosted_inference(snippet):
+                continue
+            if noisy:
+                if FORUM_SPAM.search(snippet) or not CORE_INFRA.search(snippet):
+                    continue
+            elif not CORE_INFRA.search(snippet) and not CODING.search(title) and not MATCH.search(snippet):
                 continue
         rows.append([dt.astimezone(now.tzinfo).isoformat(timespec='minutes'), name, title, url])
-    return sorted(rows, reverse=True)[:2 if '/' in name else 4]
+    limit = 2 if ('/' in name or noisy) else 4
+    return sorted(rows, reverse=True)[:limit]
 
 
 def trending(raw, period):
@@ -138,12 +230,13 @@ def trending(raw, period):
         desc = re.search(r'<p\b[^>]*>(.*?)</p>', block, re.S)
         summary = ' '.join(html.unescape(re.sub('<[^>]+>', ' ', desc[1])).split()) if desc else ''
         combined = project[1] + ' ' + summary
-        if is_noise_repo(project[1], summary):
+        anchor = re.search(r'href="/[^"]+/stargazers"[^>]*>(.*?)</a>', block, re.S)
+        count = re.sub(r'<[^>]+>', '', anchor[1]).strip().replace(',', '') if anchor else ''
+        total_stars = int(count) if count.isdigit() else 0
+        if is_noise_repo(project[1], summary, stars=total_stars):
             continue
         if CORE_INFRA.search(combined) or CODING.search(combined) or MATCH.search(combined):
-            anchor = re.search(r'href="/[^"]+/stargazers"[^>]*>(.*?)</a>', block, re.S)
-            count = re.sub(r'<[^>]+>', '', anchor[1]).strip().replace(',', '') if anchor else ''
-            rows.append([int(growth[1].replace(',', '')), project[1], summary[:140], int(count) if count.isdigit() else 0])
+            rows.append([int(growth[1].replace(',', '')), project[1], summary[:140], total_stars])
     if 'stars ' + ('today' if period == 'daily' else 'this week') not in page and not rows:
         raise ValueError('unrecognized trending layout')
 
@@ -165,25 +258,85 @@ def show_hn(now):
     for hit in hits:
         title = ' '.join((hit.get('title') or '').split())[:135]
         dt = datetime.fromisoformat(hit['created_at'])
-        if news_start(now) <= dt <= now and (CORE_INFRA.search(title) or MATCH.search(title)):
+        if (news_start(now) <= dt <= now and not is_self_hosted_inference(title)
+                and (CORE_INFRA.search(title) or MATCH.search(title))):
             item_url = 'https://news.ycombinator.com/item?id=' + str(int(hit['objectID']))
             rows.append([dt.astimezone(now.tzinfo).isoformat(timespec='minutes'), 'Show HN', title, item_url])
     return sorted(rows, reverse=True)[:5]
 
 
-def projects(raw, *, rookie=False):
+def hn_top(now):
+    since = int(news_start(now).timestamp())
+    url = f'https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=created_at_i>{since},points>=30&hitsPerPage=50'
+    with urllib.request.urlopen(url, timeout=10) as res:
+        hits = json.load(res)['hits']
     rows = []
+    for hit in hits:
+        title = ' '.join((hit.get('title') or '').split())[:135]
+        dt = datetime.fromisoformat(hit['created_at'])
+        if (news_start(now) <= dt <= now and not is_self_hosted_inference(title)
+                and (CORE_INFRA.search(title) or MATCH.search(title))):
+            item_url = hit.get('url') or ('https://news.ycombinator.com/item?id=' + str(int(hit['objectID'])))
+            if isinstance(item_url, str) and item_url.startswith('https://'):
+                rows.append([dt.astimezone(now.tzinfo).isoformat(timespec='minutes'), 'HN AI 热帖', title, item_url[:300]])
+    return sorted(rows, reverse=True)[:6]
+
+
+def hf_papers(now):
+    url = 'https://huggingface.co/api/daily_papers?limit=30'
+    req = urllib.request.Request(url, headers={'User-Agent': 'AgentDaily/1.0'})
+    with urllib.request.urlopen(req, timeout=10) as res:
+        entries = json.load(res)
+    if not isinstance(entries, list):
+        return []
+    start = news_start(now)
+    scored = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        paper = entry.get('paper') or {}
+        stamp = entry.get('publishedAt') or paper.get('publishedAt') or ''
+        try:
+            dt = datetime.fromisoformat(stamp)
+            if not dt.tzinfo or not start <= dt <= now:
+                continue
+        except (ValueError, TypeError):
+            continue
+        title = ' '.join((entry.get('title') or paper.get('title') or '').split())[:135]
+        summary = ' '.join((entry.get('summary') or paper.get('summary') or '').split())[:320]
+        combined = title + ' ' + summary
+        if not title or is_self_hosted_inference(combined) or not CORE_INFRA.search(combined):
+            continue
+        pid = str(paper.get('id') or '').strip()
+        if not re.fullmatch(r'\d{4}\.\d{4,6}', pid):
+            continue
+        upvotes = paper.get('upvotes') if type(paper.get('upvotes')) is int else 0
+        has_repo = bool(paper.get('githubRepo'))
+        scored.append((
+            has_repo,
+            upvotes,
+            [dt.astimezone(now.tzinfo).isoformat(timespec='minutes'), 'HF Daily Papers', title, f'https://huggingface.co/papers/{pid}'],
+        ))
+    scored.sort(key=lambda item: (item[0], item[1], item[2][0]), reverse=True)
+    return [row for _, _, row in scored[:5]]
+
+
+def projects(raw, *, rookie=False, extra_owners=()):
+    rows = []
+    trusted_owners = TRUSTED_WORKFLOW_OWNERS | {o.lower() for o in extra_owners}
     for repo in json.loads(raw)['items']:
         name = repo['full_name']
         desc = ' '.join((repo.get('description') or '').split())
         topics = repo.get('topics') or []
-        if is_noise_repo(name, desc, topics):
+        stars = repo.get('stargazers_count', 0)
+        if is_noise_repo(name, desc, topics, stars=stars, extra_owners=trusted_owners):
             continue
         spdx = (repo.get('license') or {}).get('spdx_id')
         if rookie and spdx not in VALID_LICENSES:
             continue
         text = ' '.join([name, desc, *topics])
-        if not CORE_INFRA.search(text) and not CODING.search(text):
+        owner = name.split('/')[0].lower() if '/' in name else ''
+        if not CORE_INFRA.search(text) and not CODING.search(text) and owner not in trusted_owners:
             continue
         row = dict(
             repo=name,
@@ -198,16 +351,17 @@ def projects(raw, *, rookie=False):
 
 
 def diverse(rows, limit):
-    # Take one article per source before a second article from the same feed.
+    # Prioritize primary engineering/research feeds before noisy forums, taking one per source first.
     counts, ranked, urls = {}, [], set()
     for row in sorted(rows, reverse=True):
         name, url = row[1], row[-1]
         if url in urls:
             continue
         urls.add(url)
-        ranked.append((counts.get(name, 0), row))
+        noisy = 1 if name in NOISY_FEEDS else 0
+        ranked.append((counts.get(name, 0), noisy, row))
         counts[name] = counts.get(name, 0) + 1
-    return [row for _, row in sorted(ranked, key=lambda pair: pair[0])[:limit]]
+    return [row for _, _, row in sorted(ranked, key=lambda item: (item[0], item[1]))[:limit]]
 
 
 def rookie_pool(hits, now):
@@ -223,10 +377,70 @@ def rookie_pool(hits, now):
     return sorted(unique.values(), key=lambda h: (-h['total_stars'], h['repo']))[:20]
 
 
-def collect(cfg, now, history=()):
+def extract_emerging_sources(candidates, growth, cfg):
+    """Surface rising repos, GitHub owners, and independent sites outside the current watchlist."""
+    known_repos = {r.lower() for r in cfg.get('releases', [])}
+    known_owners = {g.lower() for g in cfg.get('web', {}).get('GitHub 作者与组织', [])}
+    known_sites = {
+        v.split('/')[0].lower().removeprefix('www.')
+        for urls in cfg.get('web', {}).values() for v in urls if '.' in v
+    }
+    known_sites.update(
+        (urllib.parse.urlsplit(u).hostname or '').lower().removeprefix('www.')
+        for u in cfg.get('feeds', {}).values()
+    )
+    rising_repos, emerging_owners, emerging_sites = [], [], []
+    seen_r, seen_o, seen_s = set(), set(), set()
+
+    for period in ('daily', 'weekly'):
+        for row in growth.get(period, []):
+            if len(row) == 4:
+                slug = row[1]
+                low = slug.lower()
+                owner = low.split('/', 1)[0]
+                if low not in known_repos and low not in seen_r:
+                    seen_r.add(low)
+                    rising_repos.append(f'https://github.com/{slug}')
+                if owner not in known_owners and owner not in seen_o and (row[0] >= 300 or row[3] >= 5000):
+                    seen_o.add(owner)
+                    emerging_owners.append(f'https://github.com/{slug.split("/", 1)[0]}')
+
+    for key, hits in growth.items():
+        if key in ('daily', 'weekly') or not isinstance(hits, list):
+            continue
+        for hit in hits[:8]:
+            slug = hit.get('repo', '')
+            if not slug:
+                continue
+            low = slug.lower()
+            owner = low.split('/', 1)[0]
+            if low not in known_repos and low not in seen_r and hit.get('total_stars', 0) >= 300:
+                seen_r.add(low)
+                rising_repos.append(f'https://github.com/{slug}')
+            if owner not in known_owners and owner not in seen_o and hit.get('total_stars', 0) >= 1500:
+                seen_o.add(owner)
+                emerging_owners.append(f'https://github.com/{slug.split("/", 1)[0]}')
+
+    for row in candidates:
+        ident = source_pool.identify(row[-1])
+        if ident and ident.startswith('site:'):
+            domain = ident.split(':', 1)[1]
+            if domain not in known_sites and domain not in seen_s:
+                seen_s.add(domain)
+                emerging_sites.append(f'https://{domain}')
+
+    return dict(
+        rising_repos=rising_repos[:10],
+        emerging_owners=emerging_owners[:10],
+        emerging_sites=emerging_sites[:8],
+    )
+
+
+def collect(cfg, now, history=(), extra_owners=()):
     feeds = {**cfg['feeds'], **{repo: f'https://github.com/{repo}/releases.atom'
                               for repo in cfg['releases']}}
     feeds.update({period: 'https://github.com/trending?since=' + period for period in ('daily', 'weekly')})
+    feeds['HF Daily Papers'] = 'https://huggingface.co/api/daily_papers?limit=30'
 
     seen_repos = set()
     for row in history:
@@ -249,29 +463,36 @@ def collect(cfg, now, history=()):
         feeds[name] = 'https://api.github.com/search/repositories?' + urllib.parse.urlencode(params)
 
     search_lock = threading.Lock()
-    has_gh_token = bool(os.environ.get('GITHUB_TOKEN', '').strip())
+    has_gh_token = bool(github_token())
 
     def get(name):
         try:
+            if name == 'HF Daily Papers':
+                return name, hf_papers(now)
             headers = github_headers() if name in searches else {'User-Agent': 'AgentDaily/1.0 RSS reader'}
             req = urllib.request.Request(feeds[name], headers=headers)
-            if name in searches and not has_gh_token:
+            if name in searches and not has_gh_token and len(searches) > 1:
                 with search_lock:
-                    time.sleep(1.2)
+                    time.sleep(2.2)
                     with urllib.request.urlopen(req, timeout=10) as res:
                         raw = res.read(2500000)
             else:
                 with urllib.request.urlopen(req, timeout=10) as res:
-                    raw = res.read(2500000)
+                    raw = res.read(4000000 if '/' in name else 2500000)
             if name in ('daily', 'weekly'):
                 return name, trending(raw, name)
             if name in searches:
-                return name, projects(raw, rookie=name.startswith(('新锐', '新秀')))
+                return name, projects(raw, rookie=name.startswith(('新锐', '新秀')), extra_owners=extra_owners)
             return name, parse(raw, name, now)
         except Exception as exc:
             if name == 'Show HN':
                 try:
                     return name, show_hn(now)
+                except Exception:
+                    pass
+            if name in ('HN AI 热帖', 'Hacker News'):
+                try:
+                    return name, hn_top(now)
                 except Exception:
                     pass
             return name, type(exc).__name__
@@ -289,10 +510,11 @@ def collect(cfg, now, history=()):
         else:
             growth[name] = []
     rows = [r for v in results.values() if isinstance(v, list) for r in v]
-    # Reserve the candidate budget for articles; version feeds are discovery hints.
-    articles = [row for row in rows if row[1] in cfg['feeds']]
-    releases = [row for row in rows if row[1] not in cfg['feeds']]
-    candidates = diverse(articles, 45) + diverse(releases, 8)
+    article_sources = set(cfg['feeds']) | {'HF Daily Papers'}
+    # Reserve the candidate budget for articles/papers; version feeds are discovery hints.
+    articles = [row for row in rows if row[1] in article_sources]
+    releases = [row for row in rows if row[1] not in article_sources]
+    candidates = diverse(articles, 50) + diverse(releases, 10)
     return candidates, failures, growth
 
 
@@ -324,13 +546,30 @@ def _infer_platform(url):
     return '论坛'
 
 
-def enrich_popularity(items):
+def enrich_popularity(items, repo_cache=None):
     """Verify public counters from GitHub, HN Algolia, and Reddit JSON endpoints."""
-    def fetch(url, headers=None):
+    cache = repo_cache or {}
+    gh_limited = threading.Event()
+    errors = []
+    err_lock = threading.Lock()
+
+    def record_err(msg):
+        with err_lock:
+            if msg not in errors:
+                errors.append(msg)
+
+    def fetch(url, headers=None, is_github=False):
+        if is_github and gh_limited.is_set():
+            return None
         req = urllib.request.Request(url, headers=headers or {'User-Agent': 'AgentDaily/1.0'})
         try:
             with urllib.request.urlopen(req, timeout=6) as res:
                 return json.loads(res.read(1500000))
+        except urllib.error.HTTPError as exc:
+            if is_github and exc.code in (403, 429):
+                gh_limited.set()
+                record_err(f'github_api_http_{exc.code}')
+            return None
         except (OSError, ValueError, http.client.HTTPException):
             return None
 
@@ -340,7 +579,18 @@ def enrich_popularity(items):
         match = re.fullmatch(r'https://github\.com/([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9._-]{1,100})/?', item.get('url', ''))
         if not match:
             return
-        repo = fetch(f'https://api.github.com/repos/{match.group(1)}/{match.group(2)}', github_headers())
+        slug = f'{match.group(1)}/{match.group(2)}'.casefold()
+        cached = cache.get(slug)
+        if cached:
+            if type(cached.get('total_stars')) is int and cached['total_stars'] >= 0:
+                item['stars'] = cached['total_stars']
+            if not item.get('created') and isinstance(cached.get('created'), str):
+                try:
+                    item['created'] = datetime.fromisoformat(cached['created']).date().isoformat()
+                except ValueError:
+                    pass
+            return
+        repo = fetch(f'https://api.github.com/repos/{match.group(1)}/{match.group(2)}', github_headers(), is_github=True)
         if not isinstance(repo, dict):
             return
         stars = repo.get('stargazers_count')
@@ -364,7 +614,7 @@ def enrich_popularity(items):
         github = re.fullmatch(r'https://github\.com/([a-zA-Z0-9-]{1,39})/?', heat.get('author_url', ''))
         if github:
             login = github.group(1)
-            profile = fetch('https://api.github.com/users/' + login, github_headers())
+            profile = fetch('https://api.github.com/users/' + login, github_headers(), is_github=True)
             if isinstance(profile, dict):
                 count = profile.get('followers')
                 if str(profile.get('login')).lower() == login.lower() and type(count) is int and count >= 0:
@@ -450,12 +700,14 @@ def enrich_popularity(items):
 
     with cf.ThreadPoolExecutor(4) as pool:
         list(pool.map(enrich, items))
+    return errors
 
 
 def research(now, history, state=None, retry_exclude=()):
     cfg = json.loads((ROOT / 'sources.json').read_text())
     pool = source_pool.plan(cfg, now.date(), state or ROOT / 'state')
-    rows, failures, growth = collect(cfg, now, history)
+    rows, failures, growth = collect(cfg, now, history, extra_owners=pool.get('dynamic_owners', ()))
+    emerging = extract_emerging_sources(rows, growth, cfg)
     new_projects = {k: growth.pop(k, []) for k in cfg.get('github_search', {})}
     rookies = [k for k in new_projects if k.startswith(('新锐', '新秀'))]
     new_projects['新锐'] = rookie_pool([h for k in rookies for h in new_projects.pop(k)], now)
@@ -469,6 +721,7 @@ def research(now, history, state=None, retry_exclude=()):
         reserve_start=(now.date() - timedelta(days=29)).isoformat(),
         retry_exclude=retry_exclude,
         new_projects=new_projects,
+        emerging_sources=emerging,
         review_sources=pool['review'],
         repeatedly_unavailable=pool['failing'],
         start=news_start(now).isoformat(),
@@ -505,12 +758,20 @@ def research(now, history, state=None, retry_exclude=()):
             )
             raise RuntimeError(f'Codex 检索失败 ({reason})，检查 codex login status、网络和版本')
         report = json.loads(out.read_text())
-    enrich_popularity(report.get('items', []))
+    repo_cache = {}
+    for hits in new_projects.values():
+        if isinstance(hits, list):
+            for hit in hits:
+                if isinstance(hit, dict) and hit.get('repo'):
+                    repo_cache[hit['repo'].casefold()] = hit
+    enrich_errors = enrich_popularity(report.get('items', []), repo_cache=repo_cache) or []
     report['observed_at'] = now.isoformat()
     report['source_pool'] = pool
     report['discoveries'] = source_pool.nominations(report.get('discoveries', []))
     report['feed_errors'] = failures
-    report['feed_total'] = len(cfg['feeds']) + len(cfg['releases']) + 2 + len(cfg.get('github_search', {}))
+    if enrich_errors:
+        report['enrich_errors'] = enrich_errors
+    report['feed_total'] = len(cfg['feeds']) + len(cfg['releases']) + 3 + len(cfg.get('github_search', {}))
     report['new_projects'] = new_projects
     report['trending'] = growth
     report['candidate_count'] = len(rows)

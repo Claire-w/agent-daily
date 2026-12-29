@@ -47,10 +47,12 @@ class TestPool(unittest.TestCase):
         self.store(1,discoveries=[GH,X,BLOG,'https://github.com/OpenAI/Codex'],
                    items=[{'url':GH},{'url':GH},{'kind':'论文','url':'https://paper.org/p'}])
         p=self.plan()
-        self.assertEqual(len(p['active']),3)
+        self.assertEqual(len(p['active']),4)
         self.assertEqual(p['scores']['repo:example/runner'],4)
+        self.assertEqual(p['scores']['gh:example'],2)
         self.assertEqual(p,self.plan())
         self.assertIn('example/runner',self.cfg['releases'])
+        self.assertIn('example',self.cfg['web']['GitHub 作者与组织'])
         self.assertIn('writer',self.cfg['web']['X 公开索引'])
         self.assertIn('engineering.example.org',self.cfg['web']['近期活跃站点'])
         self.assertNotIn('repo:example/runner',self.plan(['repo:example/runner'])['active'])
@@ -68,16 +70,36 @@ class TestPool(unittest.TestCase):
 
     def test_invalid(self):
         self.assertEqual(pool.nominations(['http://fake.org/feed','https://github.com/../bad',
-            'https://x.com/user','https://localhost/feed','https://127.0.0.1/feed',
+            'https://x.com/explore','https://github.com/topics','https://localhost/feed','https://127.0.0.1/feed',
             'https://fake.org@internal.net/feed','https://open.feishu.cn/foo','https://github.com/a/%2f']),[])
 
+    def test_dynamic_author_profiles_and_references_promote_into_pool(self):
+        self.store(
+            1,
+            discoveries=['https://x.com/newfounder', 'https://github.com/newade-org', 'https://newade.dev/blog'],
+            items=[{
+                'kind': '实践',
+                'url': 'https://newade.dev/blog/orchestration',
+                'reference': 'https://github.com/newade-org/workbench',
+                'popularity': {'author_url': 'https://x.com/newfounder'},
+            }],
+        )
+        p = self.plan()
+        self.assertIn('x:newfounder', p['active'])
+        self.assertIn('gh:newade-org', p['active'])
+        self.assertIn('repo:newade-org/workbench', p['active'])
+        self.assertIn('site:newade.dev', p['active'])
+        self.assertIn('newade-org', p['dynamic_owners'])
+        self.assertIn('newfounder', self.cfg['web']['X 公开索引'])
+        self.assertIn('newade-org', self.cfg['web']['GitHub 作者与组织'])
+
     def test_limit(self):
-        for age in range(1, 13):
+        for age in range(1, 15):
             template = ('https://github.com/a/tool{}', 'https://x.com/user{}/status/123',
-                        'https://blog{}.example.org/post')[age % 3]
-            self.store(age, discoveries=[template.format(age * 5 + n) for n in range(5)])
+                        'https://blog{}.example.org/post', 'https://github.com/org{}')[age % 4]
+            self.store(age, discoveries=[template.format(age * 8 + n) for n in range(8)])
         active = self.plan()['active']
-        for kind, limit in [('repo', 10), ('x', 15), ('site', 10)]:
+        for kind, limit in [('repo', 12), ('gh', 12), ('x', 18), ('site', 12)]:
             with self.subTest(kind=kind):
                 self.assertEqual(sum(key.startswith(kind + ':') for key in active), limit)
 
@@ -94,5 +116,5 @@ class TestPool(unittest.TestCase):
             report=collect.research(datetime.combine(DAY,datetime.min.time()),[],self.state)
         self.assertEqual(report['discoveries'],[X])
         cfg=json.loads((collect.ROOT/'sources.json').read_text())
-        expected=len(cfg['feeds'])+len(cfg['releases'])+len(cfg['github_search'])+2
+        expected=len(cfg['feeds'])+len(cfg['releases'])+len(cfg['github_search'])+3
         self.assertEqual(report['feed_total'], expected+1)

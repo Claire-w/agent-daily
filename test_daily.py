@@ -33,6 +33,7 @@ class TestDaily(unittest.TestCase):
             kind='实践',
             level='架构',
             axis='省Token',
+            axes=['省Token'],
             evidence='官方实测',
             popularity=dict(
                 platform='',
@@ -82,7 +83,7 @@ class TestDaily(unittest.TestCase):
 
     def add_projects(self):
         specs = [
-            ('成熟底座', 15000, 0, '', '', ''),
+            ('成熟底座', 15000, 0, '', '', 'https://github.com/team/tool0/releases/tag/v2.0'),
             ('飙升热项', 4000, 400, 'weekly', '', 'https://github.com/trending?since=weekly'),
             ('新锐工具', 260, 260, '', NOW.isoformat(), 'https://github.com/team/tool2/blob/main/LICENSE'),
         ]
@@ -381,25 +382,38 @@ class TestDaily(unittest.TestCase):
         self.assertEqual((h2['platform'], h2['score'], h2['comments']), ('Reddit', 142, 39))
 
     def test_percentiles_and_official_bonus(self):
-        self.first.update(technical_score=80, popularity=self.heat(40, 20000, official=True, score=120))
-        self.items[1].update(technical_score=80, popularity=self.heat(10, 500, official=False, score=20))
+        self.first.update(technical_score=80, evidence='官方实测', popularity=self.heat(40, 20000, official=True, score=120))
+        self.items[1].update(technical_score=80, evidence='作者自测', popularity=self.heat(10, 500, official=False, score=20))
         picked = self.pick()
         self.assertEqual(picked[0]['event'], 'router-cascade-a')
-        # 0.80*80 + 12*(1.0) + 5*(1.0) + 3 = 84.0
-        self.assertEqual(picked[0]['importance'], 84.0)
-        # 0.80*80 + 12*(0.0) + 5*(0.0) + 0 = 64.0
-        self.assertEqual(picked[1]['importance'], 64.0)
+        self.assertGreater(picked[0]['importance'], picked[1]['importance'])
+        # High-score official empirical Chinese/unlisted post beats lower-score HN post.
+        self.first.update(
+            technical_score=87,
+            evidence='官方实测',
+            popularity=self.heat(-1, 935, official=True, score=-1),
+        )
+        self.items[1].update(
+            technical_score=84,
+            evidence='作者自测',
+            popularity=self.heat(118, -1, official=False, score=116),
+        )
+        picked = self.pick()
+        self.assertEqual(picked[0]['event'], 'router-cascade-a')
+        self.assertGreater(picked[0]['popularity']['author_points'], 1.0)
+        self.assertGreater(picked[0]['importance'], picked[1]['importance'])
 
     def test_project_slot_allocation_prefers_one_mature_two_rising(self):
         self.add_items([90, 88])
         self.add_projects()
-        # With 4 high-score projects (>=75), flexible quota 3-6 keeps all 4 (2 mature + 2 rising).
+        # With 4 high-score projects (>=80), flexible quota 3-4 keeps all 4 (2 mature + 2 rising).
         self.items.append(dict(
             self.items[-3],
             event='proj-mature-2',
             title='第二成熟底座',
             source='team/mature2',
             url='https://github.com/team/mature2',
+            reference='https://github.com/team/mature2/releases/tag/v1.5',
             technical_score=99,
         ))
         picked = self.pick()
@@ -410,52 +424,94 @@ class TestDaily(unittest.TestCase):
         self.assertEqual(sum(1 for i in hot if i['section'] in daily.RISING), 2)
         self.assertEqual(hot[0]['event'], 'proj-mature-2')
 
-    def test_flexible_range_3_to_6_projects_and_4_to_8_news_with_three_axes(self):
-        # Build 7 projects (6 high-score + 1 low-score) and 10 news items where only the last two cover 降耗时/提质量.
+    def test_flexible_range_3_to_4_projects_and_4_to_6_news_with_three_axes(self):
+        # Build 5 projects (4 high-score + 1 low-score) and 8 news items where only the last two cover 降耗时/提质量.
         self.items.clear()
         proj_specs = [
-            ('成熟底座', '省Token', 95, 20000, 0, '', '', ''),
-            ('成熟底座', '省Token', 92, 18000, 0, '', '', ''),
+            ('成熟底座', '省Token', 95, 20000, 0, '', '', 'https://github.com/org/p0/releases/tag/v2.0'),
+            ('成熟底座', '省Token', 92, 18000, 0, '', '', 'https://github.com/org/p1/releases/tag/v2.0'),
             ('飙升热项', '降耗时', 91, 5000, 500, 'weekly', '', 'https://github.com/trending?since=weekly'),
-            ('飙升热项', '省Token', 88, 4000, 420, 'weekly', '', 'https://github.com/trending?since=weekly'),
-            ('新锐工具', '提质量', 85, 300, 300, '', NOW.isoformat(), 'https://github.com/t/p4/blob/main/LICENSE'),
-            ('成熟底座', '省Token', 82, 12000, 0, '', '', ''),
-            ('成熟底座', '省Token', 60, 10000, 0, '', '', ''),
+            ('新锐工具', '提质量', 85, 300, 300, '', NOW.isoformat(), 'https://github.com/t/p3/blob/main/LICENSE'),
+            ('成熟底座', '省Token', 60, 10000, 0, '', '', 'https://github.com/org/p4/releases/tag/v1.0'),
         ]
         for n, (sec, ax, score, stars, gain, period, opened_at, ref) in enumerate(proj_specs):
             self.items.append(dict(
                 self.first,
-                kind='工具', level='项目', section=sec, axis=ax, technical_score=score,
+                kind='工具', level='项目', section=sec, axis=ax, axes=[ax], technical_score=score,
                 event=f'p-{n}', title=f'底座项目-{n}', source=f'org/p{n}', url=f'https://github.com/org/p{n}',
                 stars=stars, gain=gain, period=period, created=DAY.isoformat(), opened_at=opened_at, reference=ref,
             ))
-        for n in range(8):
+        for n in range(6):
             self.items.append(dict(
                 self.first,
                 event=f'tok-news-{n}', source=f'src-{n}', title=f'省Token动态-{n}',
-                url=f'https://example.org/tok/{n}', axis='省Token', technical_score=95 - n,
+                url=f'https://example.org/tok/{n}', axis='省Token', axes=['省Token'], technical_score=95 - n,
             ))
         self.items.append(dict(
             self.first,
             event='lat-news', source='src-lat', title='降耗时推理调度动态',
-            url='https://example.org/lat', axis='降耗时', technical_score=80,
+            url='https://example.org/lat', axis='降耗时', axes=['降耗时'], technical_score=80,
         ))
         self.items.append(dict(
             self.first,
             event='qual-news', source='src-qual', title='提质量验证闭环动态',
-            url='https://example.org/qual', axis='提质量', technical_score=79,
+            url='https://example.org/qual', axis='提质量', axes=['提质量'], technical_score=79,
         ))
         picked = self.pick()
         daily.require_complete(picked)
         hot = [i for i in picked if i['section'] in daily.HOT]
         news = [i for i in picked if i['section'] in daily.INFRA]
-        self.assertEqual(len(hot), 6)
-        self.assertEqual(len(news), 8)
-        self.assertEqual({i['axis'] for i in hot} & set(daily.CORE_AXES), set(daily.CORE_AXES))
-        self.assertEqual({i['axis'] for i in news} & set(daily.CORE_AXES), set(daily.CORE_AXES))
+        self.assertEqual(len(hot), 4)
+        self.assertEqual(len(news), 6)
+        self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in hot for a in daily.item_axes(i)})
+        self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in news for a in daily.item_axes(i)})
         self.assertIn('lat-news', [i['event'] for i in news])
         self.assertIn('qual-news', [i['event'] for i in news])
-        self.assertNotIn('p-6', [i['event'] for i in hot])
+        self.assertNotIn('p-4', [i['event'] for i in hot])
+
+    def test_axis_seed_respects_floor_and_mature_requires_reference(self):
+        self.add_items([90, 88])
+        self.add_projects()
+        # A low-score (72 < AXIS_SEED_FLOOR=76) item cannot sneak in just to fill a missing axis.
+        self.items.append(dict(
+            self.first,
+            event='low-axis-sneak', source='vgpu', title='边缘图形库',
+            url='https://example.org/vgpu', axis='提质量', technical_score=72, evidence='功能发布',
+        ))
+        # A mature project without recent progress reference is rejected.
+        self.items.append(dict(
+            self.items[-3],
+            event='stale-mature', source='org/stale', url='https://github.com/org/stale',
+            reference='', technical_score=95,
+        ))
+        picked = self.pick()
+        events = [i['event'] for i in picked]
+        self.assertNotIn('low-axis-sneak', events)
+        self.assertNotIn('stale-mature', events)
+
+    def test_coding_agent_cap_preserves_general_infra_majority(self):
+        self.items.clear()
+        for n in range(5):
+            self.items.append(dict(
+                self.first,
+                kind='工具', level='项目', section='飙升热项' if n < 3 else '成熟底座',
+                domain='Coding Agent' if n < 3 else '任务模型调度',
+                technical_score=95 - n, event=f'cp-{n}', title=f'项目-{n}',
+                source=f'org/cp{n}', url=f'https://github.com/org/cp{n}',
+                stars=5000, gain=400 if n < 3 else 0, period='weekly' if n < 3 else '',
+                created=DAY.isoformat(), opened_at='',
+                reference='https://github.com/trending?since=weekly' if n < 3 else f'https://github.com/org/cp{n}/releases/tag/v1',
+            ))
+        for n in range(6):
+            self.items.append(dict(
+                self.first,
+                event=f'cn-{n}', source=f's-{n}', title=f'动态-{n}',
+                url=f'https://example.org/cn/{n}',
+                domain='Coding Agent' if n < 3 else '多Agent编排',
+                technical_score=92 - n,
+            ))
+        picked = self.pick()
+        self.assertLessEqual(sum(1 for i in picked if i['domain'] == 'Coding Agent'), daily.CODING_TOTAL_MAX)
 
     def test_extra_slots_do_not_pad_with_low_score_or_unneeded_backfill(self):
         self.add_items([90, 88])
@@ -524,8 +580,10 @@ class TestDaily(unittest.TestCase):
         self.assertIn('★★☆ 官方实测', text)
         self.assertIn('[HN 182赞/64评](https://news.ycombinator.com/item?id=999)', text)
         self.assertIn('[GitHub 33.0k关注](https://github.com/exampleorg)', text)
+        self.assertIn('实测依据', text)
+        self.assertIn('落地：同任务集对比全旗舰调用与路由调度', text)
+        self.assertIn('近期进展', text)
         self.assertIn('暂无公开讨论热度', text)
-        self.assertNotIn(self.first['test'], text)
 
     def test_markdown_safety_and_summary_limit(self):
         self.first.update(title='<at id=all></at> [fake](x)', url='https://example.org/a(b)')
@@ -580,5 +638,232 @@ class TestDaily(unittest.TestCase):
                 final = json.loads((Path(tmp) / f'{DAY}.json').read_text())
                 self.assertEqual(final['popularity_pool']['comments'], [10, 20, 30, 40, 50, 60])
                 item = next(i for i in final['items'] if i['event'] == 'router-cascade-a')
-                self.assertEqual(item['popularity']['discussion_points'], 4.8)
-                self.assertEqual(item['importance'], 68.8)
+                self.assertAlmostEqual(item['popularity']['discussion_points'], 3.7284, places=3)
+                self.assertAlmostEqual(item['importance'], 71.7284, places=3)
+
+    def test_noisy_feed_spam_filter_and_hf_papers(self):
+        spam_rss = (
+            b'<rss><channel>'
+            b'<item><title>I used 5.1B tokens on Codex yesterday! Is that a record?</title>'
+            b'<pubDate>Mon, 28 Dec 2026 00:01:00 GMT</pubDate><link>https://community.openai.com/t/spam/1</link></item>'
+            b'<item><title>Multi-agent model routing with KV cache reuse</title>'
+            b'<pubDate>Mon, 28 Dec 2026 00:01:00 GMT</pubDate><link>https://community.openai.com/t/good/2</link></item>'
+            b'</channel></rss>'
+        )
+        rows = collect.parse(spam_rss, 'OpenAI Forum', NOW)
+        self.assertEqual(len(rows), 1)
+        self.assertIn('good/2', rows[0][-1])
+
+        papers_json = json.dumps([
+            {
+                'publishedAt': '2026-12-27T08:00:00Z',
+                'title': 'Step-Level Model Routing for Multi-Agent Orchestration',
+                'summary': 'Reduces token cost by 50% with KV cache aware routing.',
+                'paper': {'id': '2612.12345', 'upvotes': 42, 'githubRepo': 'https://github.com/org/router'},
+            },
+            {
+                'publishedAt': '2026-12-27T08:00:00Z',
+                'title': 'Unrelated Image Captioning Paper',
+                'summary': 'Generates captions for cats.',
+                'paper': {'id': '2612.99999', 'upvotes': 100},
+            },
+        ]).encode()
+        with patch('collect.urllib.request.urlopen', return_value=io.BytesIO(papers_json)):
+            papers = collect.hf_papers(NOW)
+        self.assertEqual(len(papers), 1)
+        self.assertEqual(papers[0][-1], 'https://huggingface.co/papers/2612.12345')
+
+    def test_round2_link_hard_noise_section_diversity_and_mature_slot(self):
+        # Root domain without trailing slash is valid.
+        self.assertEqual(daily.link('https://surgehq.ai'), 'https://surgehq.ai/')
+        # Free-model aggregator is hard-rejected even if description contains router/gateway.
+        self.assertTrue(collect.is_noise_repo('Ebony-Vinyl/dsh-our-free-model', 'AI router gateway free-model'))
+        self.assertTrue(collect.is_noise_repo('cheaper-inference/OmniRoute', '11.8B free tokens a month AI gateway'))
+
+        # 4 projects with 3 >= 80 plus 1 sole 79-point 成熟底座 should all be kept.
+        self.items.clear()
+        proj_specs = [
+            ('成熟底座', '综合', 79, 60000, 0, '', '', 'https://github.com/org/litellm/releases/tag/v1'),
+            ('飙升热项', '提质量', 87, 14000, 7000, 'weekly', '', 'https://github.com/trending?since=weekly'),
+            ('新锐工具', '提质量', 84, 7000, 7000, '', NOW.isoformat(), 'https://github.com/org/omega/releases/tag/v1'),
+            ('新锐工具', '省Token', 83, 2000, 2000, '', NOW.isoformat(), 'https://github.com/org/mira/releases/tag/v1'),
+        ]
+        for n, (sec, ax, score, stars, gain, period, opened_at, ref) in enumerate(proj_specs):
+            self.items.append(dict(
+                self.first,
+                kind='工具', level='项目', section=sec, axis=ax, axes=[ax] if ax != '综合' else ['省Token', '降耗时'],
+                technical_score=score,
+                event=f'r2p-{n}', title=f'项目-{n}', source=f'org/r2p{n}', url=f'https://github.com/org/r2p{n}',
+                stars=stars, gain=gain, period=period, created=DAY.isoformat(), opened_at=opened_at, reference=ref,
+            ))
+        # News: same-score 调度 (Vercel) should beat duplicate-source 底座 (vLLM Blog #2).
+        news_specs = [
+            ('n-base1', '底座', '省Token', 'ytimesy', 84, '作者自测', DAY.isoformat()),
+            ('n-base2', '底座', '提质量', 'vLLM Blog', 82, '官方实测', DAY.isoformat()),
+            ('n-base3', '底座', '综合', 'FastAPI', 78, '功能发布', DAY.isoformat()),
+            ('n-base4-dup', '底座', '提质量', 'vLLM Blog', 79, '功能发布', DAY.isoformat()),
+            ('n-sched', '调度', '省Token', 'Vercel', 79, '功能发布', (DAY - timedelta(days=1)).isoformat()),
+            ('n-bf-hi', '调度', '降耗时', 'Google', 91, '官方实测', '2026-12-20'),
+            ('n-bf-lo', '调度', '降耗时', 'LMSYS', 90, '官方实测', '2026-12-21'),
+        ]
+        for ev, sec, ax, src, sc, evid, dt in news_specs:
+            self.items.append(dict(
+                self.first,
+                event=ev, section=sec, axis=ax, axes=[ax] if ax != '综合' else ['优体验'],
+                source=src, title=f'动态-{ev}',
+                url=f'https://example.org/{ev}', technical_score=sc, evidence=evid, date=dt,
+            ))
+        picked = self.pick()
+        hot = [i for i in picked if i['section'] in daily.HOT]
+        news = [i for i in picked if i['section'] in daily.INFRA]
+        self.assertEqual(len(hot), 4)
+        news_events = [i['event'] for i in news]
+        self.assertIn('n-sched', news_events)
+        self.assertNotIn('n-base4-dup', news_events)
+        self.assertIn('n-bf-hi', news_events)
+        self.assertNotIn('n-bf-lo', news_events)
+
+    def test_recent_s_tier_backfill_fills_missing_news_axis_and_independent_eval(self):
+        self.add_projects()
+        # 4 fresh news covering only 省Token / 提质量 (no 降耗时, no 独立实测).
+        self.items[0].update(axis='省Token', axes=['省Token'], evidence='官方实测', technical_score=90)
+        self.items[1].update(axis='提质量', axes=['提质量'], evidence='官方实测', technical_score=86)
+        self.items.append(dict(
+            self.first, event='fresh-3', source='src-3', title='新鲜动态-3',
+            url='https://example.org/f3', axis='省Token', axes=['省Token'], evidence='作者自测', technical_score=84,
+        ))
+        self.items.append(dict(
+            self.first, event='fresh-4', source='src-4', title='新鲜动态-4',
+            url='https://example.org/f4', axis='提质量', axes=['提质量'], evidence='功能发布', technical_score=78,
+        ))
+        # Recent (<=14d) S-tier empirical backfills: 1 降耗时 官方实测 + 1 独立实测.
+        self.items.append(dict(
+            self.first, event='bf-latency', source='llmd', title='多Agent并发调度',
+            url='https://example.org/llmd', date='2026-12-20', section='调度',
+            axis='降耗时', axes=['降耗时'], evidence='官方实测', technical_score=91,
+        ))
+        self.items.append(dict(
+            self.first, event='bf-indep', source='metr', title='独立红队审计',
+            url='https://example.org/metr', date='2026-12-20', section='底座',
+            axis='提质量', axes=['提质量'], evidence='独立实测', technical_score=88,
+        ))
+        # Older (>14d) backfill should NOT be pulled in beyond NEWS_MIN.
+        self.items.append(dict(
+            self.first, event='bf-too-old', source='oldsrc', title='三周前旧文',
+            url='https://example.org/old20', date='2026-12-08', section='编排',
+            axis='降耗时', axes=['降耗时'], evidence='独立实测', technical_score=95,
+        ))
+        picked = self.pick()
+        news_events = [i['event'] for i in picked if i['section'] in daily.INFRA]
+        self.assertIn('bf-latency', news_events)
+        self.assertIn('bf-indep', news_events)
+        self.assertNotIn('bf-too-old', news_events)
+
+    def test_holistic_multi_axis_synergy_and_ux_badge_rendering(self):
+        # Multi-axis holistic item should outrank identical-score single-axis item and render 综合·... badge.
+        self.first.update(
+            event='holistic-orch', title='系统级多Agent编排与断点恢复底座',
+            axis='综合', axes=['降耗时', '提质量', '优体验'], technical_score=84,
+            domain='人机协同与工作流体验', section='编排',
+        )
+        self.items[1].update(
+            event='single-tweak', title='单点Token微调技巧',
+            axis='省Token', axes=['省Token'], technical_score=84,
+            evidence='官方实测',
+        )
+        picked = self.pick()
+        self.assertEqual(picked[0]['event'], 'holistic-orch')
+        self.assertEqual(picked[0]['popularity']['synergy_points'], 3.5)
+        self.assertGreater(picked[0]['importance'], picked[1]['importance'])
+        self.report['items'] = picked
+        md = daily.render(self.report, DAY)
+        self.assertIn('综合命中 1/2', md)
+        self.assertIn('【综合·降耗时/提质量/优体验 · 编排】', md)
+
+    def test_github_token_loads_from_dotenv_with_600_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / '.env'
+            env_file.write_text('FEISHU_WEBHOOK=x\nGITHUB_TOKEN=github_pat_demo123\n')
+            env_file.chmod(0o644)
+            with patch.object(collect, 'ROOT', Path(tmp)), patch.dict('os.environ', {}, clear=True):
+                self.assertEqual(collect.github_token(), '')
+                env_file.chmod(0o600)
+                self.assertEqual(collect.github_token(), 'github_pat_demo123')
+                self.assertEqual(collect.github_headers()['Authorization'], 'Bearer github_pat_demo123')
+
+    def test_ade_and_trusted_founder_skills_pass_filter_and_get_paradigm_bonus(self):
+        # Trusted founder / high-star workflow skills repos pass, while random low-star skill spam is still rejected.
+        self.assertFalse(collect.is_noise_repo('mattpocock/skills', 'Skills for Real Engineers', stars=360000))
+        self.assertFalse(collect.is_noise_repo('obra/superpowers', 'An agentic skills framework & methodology', stars=345000))
+        self.assertFalse(collect.is_noise_repo('stablyai/orca', 'Run a fleet of bots with your own subscription', stars=222000))
+        self.assertFalse(collect.is_noise_repo('pingdotgg/t3code', 'T3 Code agentic workspace', stars=117000))
+        self.assertTrue(collect.is_noise_repo('randomdev/my-skills', 'Skills collection for coding agents', stars=40))
+
+        # Benchmark-free ADE / founder workflow paradigm in 人机协同与工作流体验 gets fair paradigm bonus (+2.0).
+        ade_proj = dict(
+            self.first,
+            kind='工具', level='项目', section='成熟底座', domain='人机协同与工作流体验',
+            axis='综合', axes=['降耗时', '优体验'], evidence='功能发布', source_tier='官方一手',
+            event='orca-fleet', title='Orca 多 Agent 并发工作台',
+            source='stablyai/orca', url='https://github.com/stablyai/orca',
+            stars=222000, gain=0, period='', created='2026-03-17', opened_at='',
+            reference='https://github.com/stablyai/orca/releases/tag/v1.0',
+            technical_score=84,
+        )
+        self.assertEqual(daily.workflow_paradigm_bonus(ade_proj, is_project=True), 2.0)
+        daily.score_projects([ade_proj])
+        # 84 + 0 (功能发布) + 2.0 (2 axes synergy) + 2.0 (paradigm) = 88.0
+        self.assertEqual(ade_proj['importance'], 88.0)
+
+    def test_history_deduplicates_only_last_7_days(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(daily, 'STATE', Path(tmp)):
+            (Path(tmp) / f'{DAY - timedelta(days=7)}.sent').write_text(json.dumps([['ev-7d', 't7', 'https://example.org/7']]))
+            (Path(tmp) / f'{DAY - timedelta(days=8)}.sent').write_text(json.dumps([['ev-8d', 't8', 'https://example.org/8']]))
+            rows = daily.history(DAY)
+            events = [r[0] for r in rows]
+            self.assertIn('ev-7d', events)
+            self.assertNotIn('ev-8d', events)
+
+    def test_self_hosted_inference_firewall_blocks_serving_engines_and_keeps_api_side(self):
+        # Collect-layer checks: self-hosted GPU serving engines/articles are rejected.
+        self.assertTrue(collect.is_noise_repo('sgl-project/sglang', 'SGLang fast LLM serving with NVFP4 and H200'))
+        self.assertTrue(collect.is_noise_repo('vllm-project/vllm', 'High-throughput PagedAttention inference engine'))
+        self.assertTrue(collect.is_noise_repo('LMCache/LMCache', 'KV cache offloading engine for vLLM'))
+        self.assertFalse(collect.is_noise_repo('opensandbox-group/OpenSandbox', 'Firecracker MicroVM sandbox with 62ms cold start'))
+        self.assertFalse(collect.is_noise_repo('BerriAI/litellm', 'Multi-model AI gateway and router with prompt caching'))
+
+        rss = (
+            b'<rss><channel>'
+            b'<item><title>SGLang 1P1D cuts DeepSeek latency on 8xH200</title>'
+            b'<pubDate>Mon, 28 Dec 2026 00:01:00 GMT</pubDate><link>https://example.org/sglang</link></item>'
+            b'<item><title>Vercel AI Gateway adds prompt-cache aware auto routing</title>'
+            b'<pubDate>Mon, 28 Dec 2026 00:01:00 GMT</pubDate><link>https://example.org/vercel-auto</link></item>'
+            b'</channel></rss>'
+        )
+        rows = collect.parse(rss, 'Vercel', NOW)
+        self.assertEqual(len(rows), 1)
+        self.assertIn('vercel-auto', rows[0][-1])
+
+        # Daily-layer checks: self-hosted projects & articles are deterministically filtered out.
+        sglang_proj = dict(
+            self.first,
+            kind='工具', level='项目', section='成熟底座', domain='并发与延迟优化',
+            event='sglang-v1', title='SGLang v1.0.1 多轮 Agent 吞吐翻倍',
+            source='sgl-project/sglang', url='https://github.com/sgl-project/sglang',
+            summary='支持 BF16 模型在线转 NVFP4 解码及 8×H200 多轮加速',
+            stars=40000, gain=0, period='', created='2024-01-01', opened_at='',
+            reference='https://github.com/sgl-project/sglang/releases/tag/v1.0.1',
+            technical_score=95,
+        )
+        llmd_news = dict(
+            self.first,
+            event='llmd-pod-disruption', title='llm-d 四层防护化解前缀缓存雪崩',
+            source='llm-d', url='https://llm-d.ai/blog/prefix-cache',
+            impact='16×H200 集群半数节点宕机时完成率升至 91.5%',
+            technical_score=94,
+        )
+        self.items.extend([sglang_proj, llmd_news])
+        picked_events = [i['event'] for i in self.pick()]
+        self.assertNotIn('sglang-v1', picked_events)
+        self.assertNotIn('llmd-pod-disruption', picked_events)
+        self.assertIn('router-cascade-a', picked_events)

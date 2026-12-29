@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 import fcntl
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,17 +17,43 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
-from collect import NEWS_DAYS, ROOKIE_DAYS, ROOT, _infer_platform, is_noise_repo, research
+from collect import NEWS_DAYS, ROOKIE_DAYS, ROOT, _infer_platform, is_noise_repo, is_self_hosted_inference, research
 import source_pool
 
 TZ = ZoneInfo("Asia/Shanghai")
 STATE = ROOT / 'state'
 HOOK = r'https://open\.feishu\.cn/open-apis/bot/v2/hook/[a-zA-Z0-9_-]{16,100}'
 
-PROJECTS_MIN, PROJECTS_MAX = 3, 6
-NEWS_MIN, NEWS_MAX = 4, 8
-EXTRA_SCORE_FLOOR = 75
-CORE_AXES = ('省Token', '降耗时', '提质量')
+DEDUP_DAYS = 7
+PROJECTS_MIN, PROJECTS_MAX = 3, 4
+NEWS_MIN, NEWS_MAX = 4, 6
+EXTRA_SCORE_FLOOR = 80
+AXIS_SEED_FLOOR = 76
+CODING_PROJ_MAX = 2
+CODING_NEWS_MAX = 2
+CODING_TOTAL_MAX = 3
+UX_WORKFLOW_DOMAIN = '人机协同与工作流体验'
+TRUSTED_AUTHOR_TIERS = {'官方一手', '知名作者'}
+CORE_AXES = ('省Token', '降耗时', '提质量', '优体验')
+SYNERGY_BONUS = {1: 0.0, 2: 2.0, 3: 3.5, 4: 4.5}
+S_TIER_BACKFILL_FLOOR = 85
+S_TIER_BACKFILL_DAYS = 14
+S_TIER_EVIDENCE = {'独立实测', '官方实测'}
+EMPIRICAL_EVIDENCE = {'独立实测', '官方实测', '作者自测'}
+NEWS_EVIDENCE_BONUS = {
+    '独立实测': 6.0,
+    '官方实测': 4.0,
+    '作者自测': 2.0,
+    '功能发布': 0.0,
+    '社区实践': -2.0,
+}
+PROJECT_EVIDENCE_BONUS = {
+    '独立实测': 4.0,
+    '官方实测': 3.0,
+    '作者自测': 1.0,
+    '功能发布': 0.0,
+    '社区实践': -2.0,
+}
 HOT = {'成熟底座', '飙升热项', '新锐工具'}
 RISING = {'飙升热项', '新锐工具'}
 INFRA = {'编排', '调度', '底座'}
@@ -63,7 +90,7 @@ def clean(text, limit):
 
 
 def link(value):
-    if not isinstance(value, str) or not re.fullmatch(r'https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/[^\s<>]{0,330}', value):
+    if not isinstance(value, str) or not re.fullmatch(r'https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:/[^\s<>]{0,330})?', value):
         return ''
     u = urllib.parse.urlsplit(value)
     if u.hostname in ('open.feishu.cn', 'localhost') or '/bot/v2/hook/' in value:
@@ -77,6 +104,9 @@ def eligible_topic(item):
     url = urllib.parse.urlsplit(item['url'])
     if url.hostname in ('github.com', 'www.github.com') and re.match(
             r'^/[^/]+/[^/]+/(issues|pull|releases|commit|compare)(/|$)', url.path, re.I):
+        return False
+    combined = ' '.join(item.get(k, '') for k in ('source', 'title', 'summary', 'change', 'impact'))
+    if is_self_hosted_inference(combined):
         return False
     if re.search(r'修复了|修复.{0,28}(问题|异常|错误|崩溃|丢失|故障|漏洞|缺陷)|故障报告|异常排查|兼容性补丁|版本更新|\b(?:bugfix|hotfix|fixes|patch notes|release notes)\b',
                  item['title'], re.I):
@@ -142,14 +172,46 @@ def percentile_ranks(values):
     return ranks
 
 
+def item_axes(item):
+    raw = item.get('axes')
+    if isinstance(raw, list):
+        seen = []
+        for a in raw:
+            if a in CORE_AXES and a not in seen:
+                seen.append(a)
+        if seen:
+            return seen
+    axis = item.get('axis', '')
+    return [axis] if axis in CORE_AXES else []
+
+
+def synergy_points(item):
+    n = len(item_axes(item))
+    return SYNERGY_BONUS.get(n, 4.5 if n > 4 else 0.0)
+
+
+def workflow_paradigm_bonus(item, *, is_project=False):
+    """Give fair scoring headroom to benchmark-free ADE / workflow UX paradigms with strong ecosystem or founder backing."""
+    if item.get('evidence') in EMPIRICAL_EVIDENCE:
+        return 0.0
+    if item.get('technical_score', 0) < 78:
+        return 0.0
+    is_ux = item.get('domain') == UX_WORKFLOW_DOMAIN or '优体验' in item_axes(item)
+    if not is_ux:
+        return 0.0
+    if is_project and (item.get('stars', 0) >= 10000 or item.get('source_tier') in TRUSTED_AUTHOR_TIERS):
+        return 2.0
+    if not is_project and item.get('source_tier') in TRUSTED_AUTHOR_TIERS:
+        return 2.0
+    return 0.0
+
+
 def score_news(news):
+    """Score news with technical depth + evidence credibility + multi-axis synergy dominating, plus log-saturated heat."""
     engagements = [engagement_value(i['popularity']) for i in news]
     valid_eng = sorted(v for v in engagements if v >= 0)
-    eng_ranks = percentile_ranks(valid_eng)
-
     followers_vals = [i['popularity']['followers'] for i in news]
     valid_followers = sorted(v for v in followers_vals if v >= 0)
-    follower_ranks = percentile_ranks(valid_followers)
 
     pool = {
         'size': len(news),
@@ -160,17 +222,37 @@ def score_news(news):
     }
     for item, eng in zip(news, engagements):
         heat = item['popularity']
-        heat['discussion_points'] = round(12 * eng_ranks.get(eng, 0), 4)
-        heat['author_points'] = round(5 * follower_ranks.get(heat['followers'], 0), 4)
-        heat['official_points'] = 3.0 if heat['official'] else 0.0
+        heat['discussion_points'] = 0.0 if eng <= 0 else min(7.0, round(2.5 * math.log10(1 + eng), 4))
+        followers = heat['followers']
+        heat['author_points'] = 0.0 if followers <= 0 else min(2.5, round(0.55 * math.log10(1 + followers), 4))
+        heat['official_points'] = 2.5 if heat['official'] else 0.0
+        heat['evidence_points'] = NEWS_EVIDENCE_BONUS.get(item.get('evidence', ''), 0.0)
+        heat['synergy_points'] = synergy_points(item)
+        heat['paradigm_points'] = workflow_paradigm_bonus(item, is_project=False)
         item['importance'] = round(
-            0.80 * item['technical_score']
-            + heat['discussion_points']
-            + heat['author_points']
-            + heat['official_points'],
+            min(
+                100.0,
+                max(
+                    0.0,
+                    0.80 * item['technical_score']
+                    + heat['evidence_points']
+                    + heat['synergy_points']
+                    + heat['paradigm_points']
+                    + heat['discussion_points']
+                    + heat['author_points']
+                    + heat['official_points'],
+                ),
+            ),
             4,
         )
     return pool
+
+
+def score_projects(projects):
+    for item in projects:
+        bonus = PROJECT_EVIDENCE_BONUS.get(item.get('evidence', ''), 0.0)
+        paradigm = workflow_paradigm_bonus(item, is_project=True)
+        item['importance'] = round(min(100.0, max(0.0, item['technical_score'] + bonus + synergy_points(item) + paradigm)), 4)
 
 
 def rank(item):
@@ -253,7 +335,7 @@ def project_valid(i, day, report):
     if not ident.startswith('repo:'):
         return False
     repo_slug = i['url'].removeprefix('https://github.com/')
-    if is_noise_repo(repo_slug, i['title'] + ' ' + i['summary']):
+    if is_noise_repo(repo_slug, i['title'] + ' ' + i['summary'] + ' ' + i.get('impact', ''), stars=i['stars']):
         return False
     if i['section'] == '飙升热项':
         if i['period'] not in ('daily', 'weekly') or not i['reference'] or i['reference'] == i['url']:
@@ -262,14 +344,14 @@ def project_valid(i, day, report):
             return False
         return growth_rate(i) >= (1 if i['period'] == 'daily' else 5) or i['gain'] >= 300
     if i['section'] == '成熟底座':
-        return i['stars'] >= 1000
+        return i['stars'] >= 1000 and bool(i['reference']) and i['reference'] != i['url']
     return rookie_valid(i, report, day)
 
 
 def news_priority(item):
     score, published, official, event = rank(item)
     if item['backfill']:
-        return (1, published, score, official, event)
+        return (1, score, published, official, event)
     return (0, score, published, official, event)
 
 
@@ -305,6 +387,11 @@ def candidates(report, day, history):
             'date', 'axis', 'kind', 'evidence', 'event', 'level', 'section', 'domain',
             'source_tier', 'stars', 'gain', 'period', 'created', 'opened_at',
         )})
+        i['axes'] = item_axes(item)
+        if len(i['axes']) >= 2:
+            i['axis'] = '综合'
+        elif len(i['axes']) == 1 and i['axis'] == '综合':
+            i['axis'] = i['axes'][0]
         i['technical_score'] = technical
         i['importance'] = technical
         i['reference'] = link(item['reference'])
@@ -352,71 +439,150 @@ def _prune_projects(projects, limit=12):
                 break
     for axis in CORE_AXES:
         for item in projects:
-            if item['axis'] == axis:
+            if axis in item_axes(item):
                 add(item)
                 break
+    for item in projects:
+        if item.get('domain') == UX_WORKFLOW_DOMAIN:
+            add(item)
+            break
     for item in projects:
         add(item)
     return picked
 
 
-def _pick_articles(news, used_keys, covered_axes):
+def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS_MAX):
     fresh = [i for i in news if not i['backfill']]
     old = [i for i in news if i['backfill']]
     articles = []
     sources = Counter()
     used = set(used_keys)
+    coding_used = 0
 
-    def can_add(item):
+    def can_add(item, enforce_coding=True):
         name = item['source'].casefold()
         if sources[name] >= 2 or used & keys(item):
             return False
         if item['kind'] == '论文' and any(j['kind'] == '论文' for j in articles):
             return False
+        if enforce_coding and item.get('domain') == 'Coding Agent' and coding_used >= coding_budget:
+            return False
         return True
 
     def add(item):
+        nonlocal coding_used
         articles.append(item)
         sources[item['source'].casefold()] += 1
         used.update(keys(item))
+        if item.get('domain') == 'Coding Agent':
+            coding_used += 1
 
-    # 1. Seed fresh articles to hit each core axis (省Token / 降耗时 / 提质量).
+    # 1. Seed fresh articles to hit each core axis (省Token / 降耗时 / 提质量 / 优体验), enforcing AXIS_SEED_FLOOR.
+    # Prefer holistic multi-axis articles, uncovered sections, and unused sources.
     for axis in CORE_AXES:
         if len(articles) >= NEWS_MAX:
             break
-        if any(i['axis'] == axis for i in articles):
+        if any(axis in item_axes(i) for i in articles):
             continue
-        for item in fresh:
-            if item['axis'] == axis and can_add(item):
-                add(item)
-                break
+        eligible = [i for i in fresh if axis in item_axes(i) and i['technical_score'] >= AXIS_SEED_FLOOR and can_add(i)]
+        if eligible:
+            covered_sec = {i['section'] for i in articles}
+            best_seed = min(
+                eligible,
+                key=lambda i: (
+                    0 if len(item_axes(i)) >= 2 else 1,
+                    0 if i['section'] not in covered_sec else 1,
+                    0 if sources[i['source'].casefold()] == 0 else 1,
+                    news_priority(i),
+                ),
+            )
+            add(best_seed)
 
-    # 2. Fill remaining fresh slots up to NEWS_MAX (enforce quality floor beyond NEWS_MIN).
-    for item in fresh:
+    # 2. Seed uncovered news sections (编排 / 调度 / 底座) among qualified fresh articles before doubling up a source.
+    for section in ('编排', '调度', '底座'):
         if len(articles) >= NEWS_MAX:
             break
-        if not can_add(item):
+        if any(i['section'] == section for i in articles):
             continue
-        if len(articles) >= NEWS_MIN and item['technical_score'] < EXTRA_SCORE_FLOOR:
-            continue
-        add(item)
+        floor = EXTRA_SCORE_FLOOR if len(articles) >= NEWS_MIN else AXIS_SEED_FLOOR
+        eligible = [
+            i for i in fresh
+            if i['section'] == section and i['technical_score'] >= floor
+            and (len(articles) < NEWS_MIN or i.get('evidence') != '社区实践')
+            and can_add(i)
+        ]
+        if eligible:
+            best_sec = min(
+                eligible,
+                key=lambda i: (
+                    0 if len(item_axes(i)) >= 2 else 1,
+                    0 if sources[i['source'].casefold()] == 0 else 1,
+                    news_priority(i),
+                ),
+            )
+            add(best_sec)
 
-    # 3. If a core axis is still missing across the whole report, allow at most one high-score backfill per missing axis.
-    missing_axes = [a for a in CORE_AXES if a not in covered_axes and not any(i['axis'] == a for i in articles)]
+    # 3. Fill remaining fresh slots up to NEWS_MAX: first unique sources, then second article per source.
+    for enforce, max_src in ((True, 1), (True, 2), (False, 2)):
+        for item in fresh:
+            if len(articles) >= NEWS_MAX:
+                break
+            if not enforce and len(articles) >= NEWS_MIN:
+                break
+            if sources[item['source'].casefold()] >= max_src or not can_add(item, enforce_coding=enforce):
+                continue
+            if len(articles) >= NEWS_MIN and (
+                item['technical_score'] < EXTRA_SCORE_FLOOR or item.get('evidence') == '社区实践'
+            ):
+                continue
+            add(item)
+
+    # 4. If a core axis is still missing across the whole report, prefer recent (<=14d) high-score empirical backfill first.
+    recent_old = [i for i in old if (day - date.fromisoformat(i['date'])).days < S_TIER_BACKFILL_DAYS]
+    older_old = [i for i in old if (day - date.fromisoformat(i['date'])).days >= S_TIER_BACKFILL_DAYS]
+    missing_axes = [
+        a for a in CORE_AXES
+        if a not in covered_axes and not any(a in item_axes(i) for i in articles)
+    ]
     for axis in missing_axes:
         if len(articles) >= NEWS_MAX:
             break
-        for item in old:
-            if item['axis'] == axis and item['technical_score'] >= EXTRA_SCORE_FLOOR and can_add(item):
+        for item in recent_old + older_old:
+            if (axis in item_axes(item) and item['technical_score'] >= EXTRA_SCORE_FLOOR
+                    and item.get('evidence') in EMPIRICAL_EVIDENCE and can_add(item)):
                 add(item)
                 break
 
-    # 4. Guarantee minimum NEWS_MIN using backfill if needed.
-    for item in old:
-        if len(articles) >= NEWS_MIN:
+    # 4b. Allow up to 2 recent (<=14d) S-tier empirical (>=85) backfills if news still lacks a core axis or 独立实测.
+    recent_s_tier = [
+        i for i in recent_old
+        if i['technical_score'] >= S_TIER_BACKFILL_FLOOR and i.get('evidence') in S_TIER_EVIDENCE
+    ]
+    s_tier_added = 0
+    for axis in CORE_AXES:
+        if len(articles) >= NEWS_MAX or s_tier_added >= 2:
             break
-        if can_add(item):
-            add(item)
+        if any(axis in item_axes(i) for i in articles):
+            continue
+        for item in recent_s_tier:
+            if axis in item_axes(item) and can_add(item):
+                add(item)
+                s_tier_added += 1
+                break
+    if len(articles) < NEWS_MAX and s_tier_added < 2 and not any(i.get('evidence') == '独立实测' for i in articles):
+        for item in recent_s_tier:
+            if item.get('evidence') == '独立实测' and can_add(item):
+                add(item)
+                s_tier_added += 1
+                break
+
+    # 5. Guarantee minimum NEWS_MIN using backfill if needed.
+    for enforce in (True, False):
+        for item in old:
+            if len(articles) >= NEWS_MIN:
+                break
+            if can_add(item, enforce_coding=enforce):
+                add(item)
 
     return articles
 
@@ -425,6 +591,7 @@ def select(report, day, history, *, retained=None):
     projects, news = candidates(report, day, history)
     if retained is not None:
         retained.extend(projects + news)
+    score_projects(projects)
     report['popularity_pool'] = score_news(news)
 
     def project_priority(i):
@@ -445,34 +612,61 @@ def select(report, day, history, *, retained=None):
                 used.update(keys(i))
             else:
                 if count > PROJECTS_MIN:
-                    low = [i for i in group if i['technical_score'] < EXTRA_SCORE_FLOOR]
-                    # Only allow sub-floor projects beyond PROJECTS_MIN if they provide a unique core axis.
-                    if any(sum(1 for j in group if j['axis'] == i['axis']) > 1 or i['axis'] not in CORE_AXES for i in low):
+                    sub_floor = [i for i in group if i['technical_score'] < EXTRA_SCORE_FLOOR]
+                    # Extra project slots require >=80; allow at most one 76-79 item if it fills the sole 成熟底座 or sole ADE/工作流体验 slot.
+                    mature_count = sum(1 for i in group if i['section'] == '成熟底座')
+                    ux_count = sum(1 for i in group if i.get('domain') == UX_WORKFLOW_DOMAIN)
+                    if len(sub_floor) > 1 or any(
+                        i['technical_score'] < AXIS_SEED_FLOOR or not (
+                            (i['section'] == '成熟底座' and mature_count == 1)
+                            or (i.get('domain') == UX_WORKFLOW_DOMAIN and ux_count == 1 and i['technical_score'] >= 78)
+                        )
+                        for i in sub_floor
+                    ):
                         continue
-                group_axes = {i['axis'] for i in group}
-                articles = _pick_articles(news, used, group_axes)
+                proj_coding = sum(1 for i in group if i.get('domain') == 'Coding Agent')
+                group_axes = {a for i in group for a in item_axes(i)}
+                news_coding_budget = min(CODING_NEWS_MAX, max(0, CODING_TOTAL_MAX - proj_coding))
+                articles = _pick_articles(news, used, group_axes, day, coding_budget=news_coding_budget)
                 choice = sorted(group, key=rank) + sorted(articles, key=rank)
                 complete = (PROJECTS_MIN <= count <= PROJECTS_MAX and NEWS_MIN <= len(articles) <= NEWS_MAX)
                 min_filled = min(count, PROJECTS_MIN) + min(len(articles), NEWS_MIN)
-                total_axes = len(({i['axis'] for i in choice}) & set(CORE_AXES))
-                section_axes = (
-                    len(group_axes & set(CORE_AXES))
-                    + len(({i['axis'] for i in articles}) & set(CORE_AXES))
-                )
+                article_axes = {a for i in articles for a in item_axes(i)}
+                total_axes = len((group_axes | article_axes) & set(CORE_AXES))
+                section_axes = len(group_axes & set(CORE_AXES)) + len(article_axes & set(CORE_AXES))
+                news_sections = len({i['section'] for i in articles})
+                news_unique_sources = len({i['source'].casefold() for i in articles})
                 mature = sum(1 for i in group if i['section'] == '成熟底座')
                 rising = sum(1 for i in group if i['section'] in RISING)
                 tier_penalty = (max(0, 1 - mature) + max(0, 2 - rising)) if count >= PROJECTS_MIN else 0
+                total_coding = sum(1 for i in choice if i.get('domain') == 'Coding Agent')
+                coding_overflow = max(0, proj_coding - CODING_PROJ_MAX) + max(0, total_coding - CODING_TOTAL_MAX)
+                has_ux_domain = 1 if any(i.get('domain') == UX_WORKFLOW_DOMAIN for i in choice) else 0
+                multi_axis_ratio = round(
+                    sum(1 for i in choice if len(item_axes(i)) >= 2) / len(choice), 4
+                ) if choice else 0.0
+                empirical_ratio = round(
+                    sum(1 for i in choice if i.get('evidence') in EMPIRICAL_EVIDENCE) / len(choice), 4
+                ) if choice else 0.0
+                avg_imp = round(sum(i['importance'] for i in choice) / len(choice), 4) if choice else 0.0
                 score = (
                     0 if complete else 1,
                     -min_filled,
+                    coding_overflow,
                     -total_axes,
+                    -has_ux_domain,
+                    -news_sections,
                     -section_axes,
                     tier_penalty,
                     sum(i['backfill'] for i in articles),
                     -len(choice),
+                    -multi_axis_ratio,
+                    -news_unique_sources,
+                    -empirical_ratio,
+                    -avg_imp,
                     sum(project_priority(i)[0] for i in group),
                     -round(sum(i['importance'] for i in articles), 4),
-                    -sum(i['importance'] for i in group),
+                    -round(sum(i['importance'] for i in group), 4),
                     tuple(news_priority(i) for i in articles),
                 )
                 if not quality or score < quality:
@@ -563,11 +757,13 @@ def render(report, day):
     hot = [i for i in items if i['section'] in HOT]
     news = [i for i in items if i['section'] in INFRA]
     if items:
-        axis_counts = Counter(i['axis'] for i in items)
+        axis_counts = Counter(a for i in items for a in item_axes(i))
+        multi_hit = sum(1 for i in items if len(item_axes(i)) >= 2)
         axis_parts = [f"{a} {axis_counts[a]}" for a in CORE_AXES]
-        if axis_counts['综合']:
-            axis_parts.append(f"综合 {axis_counts['综合']}")
-        blocks.append(f"**关注点命中**：{' · '.join(axis_parts)}（项目 {len(hot)} · 动态 {len(news)}）")
+        empirical = sum(1 for i in items if i.get('evidence') in EMPIRICAL_EVIDENCE)
+        blocks.append(
+            f"**关注点命中**：综合命中 {multi_hit}/{len(items)}（{' · '.join(axis_parts)}｜项目 {len(hot)} · 动态 {len(news)} · 实测依据 {empirical}/{len(items)}）"
+        )
     for sections, heading in ((HOT, '开源底座与热门项目'), (INFRA, '编排、调度与底座动态')):
         group = [i for i in items if i['section'] in sections]
         if group:
@@ -577,7 +773,15 @@ def render(report, day):
             if not summary.strip() or len(summary) > 85:
                 raise RuntimeError('摘要应为 1 至 85 字的完整短句')
             impact = i.get('impact', '').strip()
-            badge = f"【{plain(i['axis'])} · {plain(i['section'])}】"
+            takeaway = i.get('test', '').strip()
+            axes = item_axes(i)
+            if len(axes) >= 2:
+                axis_label = '综合·' + '/'.join(plain(a) for a in axes)
+            elif len(axes) == 1:
+                axis_label = plain(axes[0])
+            else:
+                axis_label = plain(i['axis'])
+            badge = f"【{axis_label} · {plain(i['section'])}】"
             source = markdown_link(i['source'], i['url'])
             cred = credibility(i['evidence'])
             tag = ' · 近期补选' if i.get('backfill') else ''
@@ -585,6 +789,8 @@ def render(report, day):
                 sig = signal(i)
                 if i['section'] in RISING and i.get('reference'):
                     sig = markdown_link(sig, i['reference'])
+                elif i['section'] == '成熟底座' and i.get('reference'):
+                    source += ' · ' + markdown_link('近期进展', i['reference'])
                 meta = f"{source} · {sig} · {plain(i['domain'])} · {cred} · {i['date'][5:]}{tag}"
             else:
                 tier = plain(i.get('source_tier', '技术社区'))
@@ -598,6 +804,8 @@ def render(report, day):
             ]
             if impact:
                 lines.append(f"依据：{plain(impact)}")
+            if takeaway:
+                lines.append(f"落地：{plain(takeaway)}")
             lines.append(meta)
             blocks.append('<br>\n'.join(lines))
     return '\n\n'.join(blocks)
@@ -663,7 +871,7 @@ def archive(report, day, history):
 
 def history(day):
     rows = []
-    for ago in range(1, 31):
+    for ago in range(1, DEDUP_DAYS + 1):
         d = day - timedelta(days=ago)
         marker = STATE / f'{d}.sent'
         if marker.exists():
