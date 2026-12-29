@@ -70,6 +70,68 @@
               "实践",
               "论文"
             ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "项目",
+              "架构",
+              "思路"
+            ]
+          },
+          "importance": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "backfill": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 52
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "高星",
+              "高增长",
+              "新秀",
+              "编排",
+              "底座"
+            ]
+          },
+          "stars": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gain": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              ""
+            ]
+          },
+          "created": {
+            "type": "string"
+          },
+          "coding_task": {
+            "type": "string",
+            "enum": [
+              "代码检索",
+              "代码生成",
+              "代码修改",
+              "测试验证",
+              "代码审查",
+              "开发环境",
+              "编程任务调度"
+            ]
           }
         },
         "required": [
@@ -84,16 +146,33 @@
           "source",
           "axis",
           "evidence",
-          "kind"
+          "kind",
+          "level",
+          "importance",
+          "backfill",
+          "summary",
+          "section",
+          "stars",
+          "gain",
+          "period",
+          "created",
+          "coding_task"
         ],
         "additionalProperties": false
+      }
+    },
+    "discoveries": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   },
   "required": [
     "coverage",
     "gaps",
-    "items"
+    "items",
+    "discoveries"
   ],
   "additionalProperties": false
 }
