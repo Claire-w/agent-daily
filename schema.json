@@ -248,13 +248,63 @@
       "items": {
         "type": "string"
       }
+    },
+    "weekly_stars": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "stars": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "gain": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tag": {
+            "type": "string",
+            "enum": [
+              "ADE工作台",
+              "多Agent编排",
+              "路由与网关",
+              "上下文与记忆",
+              "工具与沙箱",
+              "评测与可观测"
+            ]
+          },
+          "pitch": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 60
+          }
+        },
+        "required": [
+          "repo",
+          "url",
+          "stars",
+          "gain",
+          "tag",
+          "pitch"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
     "coverage",
     "gaps",
     "items",
-    "discoveries"
+    "discoveries",
+    "weekly_stars"
   ],
   "additionalProperties": false
 }

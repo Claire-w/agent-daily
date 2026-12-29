@@ -824,6 +824,32 @@ class TestDaily(unittest.TestCase):
             self.assertIn('ev-7d', events)
             self.assertNotIn('ev-8d', events)
 
+    def test_weekly_star_leaderboard_snapshot_verification_and_rendering(self):
+        self.report['weekly_star_pool'] = [
+            dict(repo='stablyai/orca', gain=18464, total_stars=222907, summary='Orca fleet', source_url='https://github.com/trending/typescript?since=weekly'),
+            dict(repo='kalil0321/reverse-api-engineer', gain=7825, total_stars=15387, summary='Reverse API', source_url='https://github.com/trending?since=weekly'),
+            dict(repo='NVIDIA/NOCA', gain=7304, total_stars=14500, summary='NOCA', source_url='https://github.com/trending?since=weekly'),
+            dict(repo='sgl-project/sglang', gain=9000, total_stars=40000, summary='SGLang serving', source_url='https://github.com/trending/python?since=weekly'),
+        ]
+        self.report['weekly_stars'] = [
+            dict(repo='NVIDIA/NOCA', url='https://github.com/NVIDIA/NOCA', stars=999, gain=111, tag='工具与沙箱', pitch='隔离沙箱与凭据外置让跨桌面多 Agent 操作更稳更安全。'),
+            dict(repo='stablyai/orca', url='https://github.com/stablyai/orca', stars=1, gain=1, tag='ADE工作台', pitch='复用现有订阅在桌面与远程统一编排多 Agent 并发工作流。'),
+            dict(repo='kalil0321/reverse-api-engineer', url='https://github.com/kalil0321/reverse-api-engineer', stars=15387, gain=7825, tag='工具与沙箱', pitch='逆向网页接口生成强类型 MCP 工具，省去反复读 DOM 提升体验。'),
+            dict(repo='sgl-project/sglang', url='https://github.com/sgl-project/sglang', stars=40000, gain=9000, tag='工具与沙箱', pitch='自部署 SGLang 推理引擎'),
+            dict(repo='fake/hallucinated', url='https://github.com/fake/hallucinated', stars=5000, gain=4000, tag='ADE工作台', pitch='不在真实快照里的编造仓库'),
+        ]
+        selected = daily.select_weekly_stars(self.report)
+        # Strictly sorted by real snapshot gain, overwrites fake numbers, blocks SGLang and non-snapshot repos.
+        self.assertEqual([w['repo'] for w in selected], ['stablyai/orca', 'kalil0321/reverse-api-engineer', 'NVIDIA/NOCA'])
+        self.assertEqual([w['gain'] for w in selected], [18464, 7825, 7304])
+        self.assertEqual(selected[0]['stars'], 222907)
+        self.report['weekly_stars'] = selected
+        md = daily.render(self.report, DAY)
+        self.assertIn('GitHub Agent 周涨星榜 · Top 3', md)
+        self.assertIn('[stablyai/orca](https://github.com/stablyai/orca)', md)
+        self.assertIn('周增 +18,464 ★', md)
+        self.assertIn('ADE工作台', md)
+
     def test_self_hosted_inference_firewall_blocks_serving_engines_and_keeps_api_side(self):
         # Collect-layer checks: self-hosted GPU serving engines/articles are rejected.
         self.assertTrue(collect.is_noise_repo('sgl-project/sglang', 'SGLang fast LLM serving with NVFP4 and H200'))

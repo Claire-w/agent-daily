@@ -80,3 +80,10 @@ technical_score 严格分档锚点（严禁分数通胀，不混入讨论量或�
 - domain 从枚举中选最贴合的一项（新增 `人机协同与工作流体验`）；axes 选出所有有实质支撑的维度，axis 按规则填 `"综合"` 或单一维度。
 - 所有文本字段禁止 Markdown 语法与换行符。
 - discoveries：0 至 8 个核实的**名单外新兴权威来源链接**（支持仓库 `https://github.com/owner/repo`、作者/组织主页 `https://github.com/owner`、创始人 X 主页或帖子 `https://x.com/handle`、新 ADE 产品或工程博客域名 `https://domain.com/...`）。**动态权威源防老化规则**：每轮除核查现有 `sources` 与前置自动提取的 `emerging_sources` 外，必须主动做开放检索（检索近期 GitHub Trending、HN、X 上走红的新兴 ADE 工作台、多 Agent 编排框架、路由网关与高口碑工程创始人），将名单外持续产出高质量内容的新权威源写入 `discoveries`；程序会自动纳入 30 天滚动监控池并在 30 天无活跃后自然淘汰旧源。review_sources 为 true 时主动扩大检索范围并为 repeatedly_unavailable 找替代入口。
+
+三、GitHub Agent 周涨星榜 Top 5（`weekly_stars` 字段，固定作为日报第三部分展示）
+从输入数据 `github_weekly_star_candidates`（已自动整合 GitHub Weekly Trending 全站与 Python/TypeScript/Rust/Go 榜单并按真实周涨星数降序排列）中，**严格按周涨星数从高到低**精选前 **5** 个符合读者核心需求的仓库填入 `weekly_stars`：
+- **筛选标准**：聚焦「**在已有基模 / 已有 Skill 的情况下，通过该工具让用户在 Agent 使用中获得更好的体验**」（如 ADE 多 Agent 工作台、多 Agent 编排与并发控制面、工具/MCP 逆向与集成、安全沙箱与运行时、上下文/记忆编译器、模型路由网关、可观测与评测工具）。
+- **排除**：自部署模型推理引擎（vLLM/SGLang/llama.cpp 等）、纯基模训练仓、纯静态 Skill/Prompt 文档合集（前提是已有基模/Skill，本榜聚焦“工具层体验提升”）、以及生图/做视频/炒股/渗透测试等无关垂直应用。
+- **不与前两栏或近 7 天已发记录互斥**：即使某项目已入选第一部分或近 7 天推过，只要本周涨星居前且符合体验需求，仍应保留在周涨星榜中，保证 Top 5 榜单真实完整。
+- **数据零编造**：`repo`、`url`、`stars`、`gain` 必须严格来自 `github_weekly_star_candidates` 快照（程序会做硬核验并按 `gain` 降序重排）；`tag` 从枚举选最贴合的一项；`pitch` 用一句 16–52 字中文（不超过 60 字）直白说明它在已有基模/Skill 下如何提升用户的 Agent 使用体验。

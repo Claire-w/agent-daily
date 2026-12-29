@@ -116,5 +116,5 @@ class TestPool(unittest.TestCase):
             report=collect.research(datetime.combine(DAY,datetime.min.time()),[],self.state)
         self.assertEqual(report['discoveries'],[X])
         cfg=json.loads((collect.ROOT/'sources.json').read_text())
-        expected=len(cfg['feeds'])+len(cfg['releases'])+len(cfg['github_search'])+3
+        expected=len(cfg['feeds'])+len(cfg['releases'])+len(cfg['github_search'])+2+len(collect.WEEKLY_TRENDING_FEEDS)
         self.assertEqual(report['feed_total'], expected+1)

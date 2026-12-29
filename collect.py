@@ -58,13 +58,14 @@ SELF_HOSTED_INFERENCE = re.compile(
 HARD_NOISE_REPO = re.compile(
     r'\bawesome[- _]|free-model|freellmapi|free tokens a month|9router|uncensored-ai|free chatbot'
     r'|short drama|motion comic|stop-motion|gamedev|blender-anything|3d modeling|video editor|images and videos'
+    r'|launch films|vibe[- ]?trading|trading agent|hacking agent|red team|pentest|sprite[- ]?forge|game art'
     r'|paper acceptance|\bpcb\b|i-have-adhd|javaguide|prompt-and-agent-engineering|security-audit-skill|freefall|sculta|worldmonitor',
     re.I,
 )
 NOISE_REPO = re.compile(
     r'cursor[- ]?rules|skills?[- ]?(?:pack|collection|list|library|for coding agents)'
-    r'|slash-command workflows|design vocabulary|ai slop|deslop|microcopy|linkedin|wechat|sprite[- ]?forge'
-    r'|game art|launch films|vibe[- ]?trading|trading agent|hacking agent|red team|cats at the bottom|design\.md',
+    r'|slash-command workflows|design vocabulary|ai slop|deslop|microcopy|linkedin|wechat'
+    r'|cats at the bottom|design\.md',
     re.I,
 )
 STRONG_INFRA = re.compile(
@@ -436,10 +437,38 @@ def extract_emerging_sources(candidates, growth, cfg):
     )
 
 
+WEEKLY_TRENDING_FEEDS = {
+    'weekly': 'https://github.com/trending?since=weekly',
+    'weekly_python': 'https://github.com/trending/python?since=weekly',
+    'weekly_typescript': 'https://github.com/trending/typescript?since=weekly',
+    'weekly_rust': 'https://github.com/trending/rust?since=weekly',
+    'weekly_go': 'https://github.com/trending/go?since=weekly',
+}
+
+
+def merge_weekly_trending(results):
+    """Merge multi-language GitHub weekly trending snapshots strictly by weekly star gain."""
+    merged = {}
+    for key, src_url in WEEKLY_TRENDING_FEEDS.items():
+        rows = results.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if len(row) != 4 or row[0] <= 0:
+                continue
+            slug = row[1]
+            norm = slug.casefold()
+            entry = dict(repo=slug, gain=row[0], total_stars=row[3], summary=row[2], source_url=src_url)
+            if norm not in merged or entry['gain'] > merged[norm]['gain']:
+                merged[norm] = entry
+    return sorted(merged.values(), key=lambda x: (-x['gain'], -x['total_stars'], x['repo']))[:25]
+
+
 def collect(cfg, now, history=(), extra_owners=()):
     feeds = {**cfg['feeds'], **{repo: f'https://github.com/{repo}/releases.atom'
                               for repo in cfg['releases']}}
-    feeds.update({period: 'https://github.com/trending?since=' + period for period in ('daily', 'weekly')})
+    feeds['daily'] = 'https://github.com/trending?since=daily'
+    feeds.update(WEEKLY_TRENDING_FEEDS)
     feeds['HF Daily Papers'] = 'https://huggingface.co/api/daily_papers?limit=30'
 
     seen_repos = set()
@@ -479,8 +508,8 @@ def collect(cfg, now, history=(), extra_owners=()):
             else:
                 with urllib.request.urlopen(req, timeout=10) as res:
                     raw = res.read(4000000 if '/' in name else 2500000)
-            if name in ('daily', 'weekly'):
-                return name, trending(raw, name)
+            if name == 'daily' or name in WEEKLY_TRENDING_FEEDS:
+                return name, trending(raw, 'daily' if name == 'daily' else 'weekly')
             if name in searches:
                 return name, projects(raw, rookie=name.startswith(('新锐', '新秀')), extra_owners=extra_owners)
             return name, parse(raw, name, now)
@@ -500,7 +529,17 @@ def collect(cfg, now, history=(), extra_owners=()):
     with cf.ThreadPoolExecutor(6) as pool:
         results = dict(pool.map(get, feeds))
     failures = {k: v for k, v in results.items() if isinstance(v, str)}
-    growth = {k: results.pop(k) for k in ('daily', 'weekly')}
+    weekly_pool = merge_weekly_trending(results)
+    growth = {'daily': results.pop('daily')}
+    raw_weekly = results.pop('weekly')
+    for k in WEEKLY_TRENDING_FEEDS:
+        if k != 'weekly':
+            results.pop(k, None)
+    if weekly_pool:
+        growth['weekly'] = [[e['gain'], e['repo'], e['summary'], e['total_stars']] for e in weekly_pool[:15]]
+    else:
+        growth['weekly'] = raw_weekly
+    growth['weekly_star_pool'] = weekly_pool
     for name in searches:
         hits = results.pop(name)
         is_new = name.startswith(('新锐', '新秀'))
@@ -707,6 +746,7 @@ def research(now, history, state=None, retry_exclude=()):
     cfg = json.loads((ROOT / 'sources.json').read_text())
     pool = source_pool.plan(cfg, now.date(), state or ROOT / 'state')
     rows, failures, growth = collect(cfg, now, history, extra_owners=pool.get('dynamic_owners', ()))
+    weekly_star_pool = growth.pop('weekly_star_pool', [])
     emerging = extract_emerging_sources(rows, growth, cfg)
     new_projects = {k: growth.pop(k, []) for k in cfg.get('github_search', {})}
     rookies = [k for k in new_projects if k.startswith(('新锐', '新秀'))]
@@ -721,6 +761,7 @@ def research(now, history, state=None, retry_exclude=()):
         reserve_start=(now.date() - timedelta(days=29)).isoformat(),
         retry_exclude=retry_exclude,
         new_projects=new_projects,
+        github_weekly_star_candidates=weekly_star_pool,
         emerging_sources=emerging,
         review_sources=pool['review'],
         repeatedly_unavailable=pool['failing'],
@@ -771,8 +812,9 @@ def research(now, history, state=None, retry_exclude=()):
     report['feed_errors'] = failures
     if enrich_errors:
         report['enrich_errors'] = enrich_errors
-    report['feed_total'] = len(cfg['feeds']) + len(cfg['releases']) + 3 + len(cfg.get('github_search', {}))
+    report['feed_total'] = len(cfg['feeds']) + len(cfg['releases']) + 2 + len(WEEKLY_TRENDING_FEEDS) + len(cfg.get('github_search', {}))
     report['new_projects'] = new_projects
     report['trending'] = growth
+    report['weekly_star_pool'] = weekly_star_pool
     report['candidate_count'] = len(rows)
     return report

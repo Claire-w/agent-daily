@@ -25,6 +25,8 @@ STATE = ROOT / 'state'
 HOOK = r'https://open\.feishu\.cn/open-apis/bot/v2/hook/[a-zA-Z0-9_-]{16,100}'
 
 DEDUP_DAYS = 7
+WEEKLY_STARS_MAX = 5
+WEEKLY_STAR_TAGS = {'ADE工作台', '多Agent编排', '路由与网关', '上下文与记忆', '工具与沙箱', '评测与可观测'}
 PROJECTS_MIN, PROJECTS_MAX = 3, 4
 NEWS_MIN, NEWS_MAX = 4, 6
 EXTRA_SCORE_FLOOR = 80
@@ -587,6 +589,75 @@ def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS
     return articles
 
 
+def select_weekly_stars(report):
+    """Validate and rank top-5 GitHub Agent weekly star gainers against real trending snapshots."""
+    raw_list = report.get('weekly_stars')
+    if not isinstance(raw_list, list):
+        return []
+    snapshots = {}
+    for entry in report.get('weekly_star_pool') or []:
+        if isinstance(entry, dict) and entry.get('repo') and type(entry.get('gain')) is int and entry['gain'] > 0:
+            snapshots[entry['repo'].casefold()] = dict(
+                repo=entry['repo'],
+                gain=entry['gain'],
+                stars=entry.get('total_stars', 0),
+                source_url=link(entry.get('source_url', '')) or 'https://github.com/trending?since=weekly',
+            )
+    for row in (report.get('trending') or {}).get('weekly') or []:
+        if isinstance(row, list) and len(row) == 4 and type(row[0]) is int and row[0] > 0:
+            key = str(row[1]).casefold()
+            if key not in snapshots:
+                snapshots[key] = dict(
+                    repo=str(row[1]),
+                    gain=row[0],
+                    stars=row[3] if type(row[3]) is int else 0,
+                    source_url='https://github.com/trending?since=weekly',
+                )
+    picked, seen = [], set()
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        url = link(item.get('url', ''))
+        if not re.fullmatch(r'https://github\.com/[\w-]+/[\w.-]+', url, re.ASCII):
+            continue
+        repo_slug = url.removeprefix('https://github.com/')
+        norm = repo_slug.casefold()
+        if norm in seen:
+            continue
+        tag = item.get('tag', '')
+        pitch = clean(item.get('pitch', ''), 62)
+        if tag not in WEEKLY_STAR_TAGS or not pitch or len(pitch) > 60:
+            continue
+        stars = item.get('stars')
+        gain = item.get('gain')
+        source_url = 'https://github.com/trending?since=weekly'
+        if snapshots:
+            snap = snapshots.get(norm)
+            if not snap or snap['stars'] <= snap['gain']:
+                continue
+            repo_slug = snap['repo']
+            stars = snap['stars']
+            gain = snap['gain']
+            source_url = snap['source_url']
+        else:
+            if type(stars) is not int or type(gain) is not int or not 0 < gain < stars:
+                continue
+        if is_noise_repo(repo_slug, pitch, stars=stars) or is_self_hosted_inference(repo_slug + ' ' + pitch):
+            continue
+        seen.add(norm)
+        picked.append(dict(
+            repo=repo_slug,
+            url='https://github.com/' + repo_slug,
+            stars=stars,
+            gain=gain,
+            tag=tag,
+            pitch=pitch,
+            source_url=source_url,
+        ))
+    picked.sort(key=lambda x: (-x['gain'], -x['stars'], x['repo'].casefold()))
+    return picked[:WEEKLY_STARS_MAX]
+
+
 def select(report, day, history, *, retained=None):
     projects, news = candidates(report, day, history)
     if retained is not None:
@@ -808,6 +879,19 @@ def render(report, day):
                 lines.append(f"落地：{plain(takeaway)}")
             lines.append(meta)
             blocks.append('<br>\n'.join(lines))
+    weekly = report.get('weekly_stars') or []
+    if weekly:
+        blocks.append(f'**GitHub Agent 周涨星榜 · Top {len(weekly)}**')
+        rows = []
+        for idx, w in enumerate(weekly, 1):
+            rate = 100 * w['gain'] / (w['stars'] - w['gain']) if w['stars'] > w['gain'] else 0.0
+            repo_link = markdown_link(w['repo'], w['url'])
+            gain_text = f"周增 +{w['gain']:,} ★（+{rate:.1f}%，总 {fmt_num(w['stars'])} ★）"
+            gain_link = markdown_link(gain_text, w.get('source_url') or 'https://github.com/trending?since=weekly')
+            rows.append(
+                f"**{idx}. {repo_link}** · {gain_link} · {plain(w['tag'])}<br>\n{plain(w['pitch'])}"
+            )
+        blocks.extend(rows)
     return '\n\n'.join(blocks)
 
 
@@ -860,6 +944,7 @@ def save(path, data):
 def archive(report, day, history):
     retained = []
     report['items'] = select(report, day, history, retained=retained)
+    report['weekly_stars'] = select_weekly_stars(report)
     hot = [i for i in report['items'] if i.get('section') in HOT]
     news = [i for i in report['items'] if i.get('section') in INFRA]
     if len(hot) < PROJECTS_MIN or len(news) < NEWS_MIN:
