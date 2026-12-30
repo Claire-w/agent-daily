@@ -28,7 +28,9 @@ DEDUP_DAYS = 7
 WEEKLY_STARS_MAX = 5
 WEEKLY_STAR_TAGS = {'ADE工作台', '多Agent编排', '路由与网关', '上下文与记忆', '工具与沙箱', '评测与可观测'}
 PROJECTS_MIN, PROJECTS_MAX = 3, 4
-NEWS_MIN, NEWS_MAX = 4, 6
+ENG_NEWS_MIN, ENG_NEWS_MAX = 4, 4
+PAPERS_MIN, PAPERS_MAX = 4, 4
+NEWS_MIN, NEWS_MAX = ENG_NEWS_MIN + PAPERS_MIN, ENG_NEWS_MAX + PAPERS_MAX
 EXTRA_SCORE_FLOOR = 80
 AXIS_SEED_FLOOR = 76
 CODING_PROJ_MAX = 2
@@ -59,7 +61,7 @@ PROJECT_EVIDENCE_BONUS = {
 HOT = {'成熟底座', '飙升热项', '新锐工具'}
 RISING = {'飙升热项', '新锐工具'}
 INFRA = {'编排', '调度', '底座'}
-PLATFORMS = {'HN', 'Reddit', 'X', 'GitHub', '论坛'}
+PLATFORMS = {'HN', 'Reddit', 'X', 'GitHub', 'HF', '论坛'}
 CREDIBILITY = {
     '独立实测': '★★★ 独立实测',
     '官方实测': '★★☆ 官方实测',
@@ -379,11 +381,12 @@ def candidates(report, day, history):
             continue
         if not 0 <= age < 30 or not re.fullmatch('[a-zA-Z0-9._-]{3,120}', item['event']):
             continue
+        max_sum = 115 if item.get('kind') == '论文' else 85
         i = {k: clean(item[k], n) for k, n in [
-            ('source', 145), ('title', 70), ('impact', 110), ('test', 100), ('change', 120), ('summary', 86),
+            ('source', 145), ('title', 70), ('impact', 110), ('test', 100), ('change', 120), ('summary', max_sum + 1),
         ]}
         i['url'] = link(item['url'])
-        if not all(i.values()) or len(i['summary']) > 85 or not eligible_topic(i):
+        if not all(i.values()) or len(i['summary']) > max_sum or not eligible_topic(i):
             continue
         i.update({k: item[k] for k in (
             'date', 'axis', 'kind', 'evidence', 'event', 'level', 'section', 'domain',
@@ -408,8 +411,7 @@ def candidates(report, day, history):
         elif i['section'] in INFRA and i['level'] in ('架构', '思路'):
             i['popularity'] = popularity(item.get('popularity'))
             i['backfill'] = age >= NEWS_DAYS
-            if i['kind'] == '论文' and (i['backfill'] or not i['reference'] or
-                    i['reference'] == i['url'] or i['evidence'] != '独立实测'):
+            if i['kind'] == '论文' and i['evidence'] not in EMPIRICAL_EVIDENCE:
                 continue
             news.append(i)
 
@@ -453,10 +455,10 @@ def _prune_projects(projects, limit=12):
     return picked
 
 
-def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS_MAX):
-    fresh = [i for i in news if not i['backfill']]
-    old = [i for i in news if i['backfill']]
-    articles = []
+def _pick_group(pool, used_keys, covered_axes, day, min_count, max_count, coding_budget, *, allow_s_tier_backfill=True):
+    fresh = [i for i in pool if not i['backfill']]
+    old = [i for i in pool if i['backfill']]
+    picked = []
     sources = Counter()
     used = set(used_keys)
     coding_used = 0
@@ -465,30 +467,27 @@ def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS
         name = item['source'].casefold()
         if sources[name] >= 2 or used & keys(item):
             return False
-        if item['kind'] == '论文' and any(j['kind'] == '论文' for j in articles):
-            return False
         if enforce_coding and item.get('domain') == 'Coding Agent' and coding_used >= coding_budget:
             return False
         return True
 
     def add(item):
         nonlocal coding_used
-        articles.append(item)
+        picked.append(item)
         sources[item['source'].casefold()] += 1
         used.update(keys(item))
         if item.get('domain') == 'Coding Agent':
             coding_used += 1
 
-    # 1. Seed fresh articles to hit each core axis (省Token / 降耗时 / 提质量 / 优体验), enforcing AXIS_SEED_FLOOR.
-    # Prefer holistic multi-axis articles, uncovered sections, and unused sources.
+    # 1. Seed fresh items to hit each core axis (省Token / 降耗时 / 提质量 / 优体验), enforcing AXIS_SEED_FLOOR.
     for axis in CORE_AXES:
-        if len(articles) >= NEWS_MAX:
+        if len(picked) >= max_count:
             break
-        if any(axis in item_axes(i) for i in articles):
+        if any(axis in item_axes(i) for i in picked):
             continue
         eligible = [i for i in fresh if axis in item_axes(i) and i['technical_score'] >= AXIS_SEED_FLOOR and can_add(i)]
         if eligible:
-            covered_sec = {i['section'] for i in articles}
+            covered_sec = {i['section'] for i in picked}
             best_seed = min(
                 eligible,
                 key=lambda i: (
@@ -500,17 +499,17 @@ def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS
             )
             add(best_seed)
 
-    # 2. Seed uncovered news sections (编排 / 调度 / 底座) among qualified fresh articles before doubling up a source.
+    # 2. Seed uncovered sections (编排 / 调度 / 底座) among qualified fresh items.
     for section in ('编排', '调度', '底座'):
-        if len(articles) >= NEWS_MAX:
+        if len(picked) >= max_count:
             break
-        if any(i['section'] == section for i in articles):
+        if any(i['section'] == section for i in picked):
             continue
-        floor = EXTRA_SCORE_FLOOR if len(articles) >= NEWS_MIN else AXIS_SEED_FLOOR
+        floor = EXTRA_SCORE_FLOOR if len(picked) >= min_count else AXIS_SEED_FLOOR
         eligible = [
             i for i in fresh
             if i['section'] == section and i['technical_score'] >= floor
-            and (len(articles) < NEWS_MIN or i.get('evidence') != '社区实践')
+            and (len(picked) < min_count or i.get('evidence') != '社区实践')
             and can_add(i)
         ]
         if eligible:
@@ -524,69 +523,87 @@ def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS
             )
             add(best_sec)
 
-    # 3. Fill remaining fresh slots up to NEWS_MAX: first unique sources, then second article per source.
+    # 3. Fill remaining fresh slots up to max_count: unique sources first, then up to 2 per source.
     for enforce, max_src in ((True, 1), (True, 2), (False, 2)):
         for item in fresh:
-            if len(articles) >= NEWS_MAX:
+            if len(picked) >= max_count:
                 break
-            if not enforce and len(articles) >= NEWS_MIN:
+            if not enforce and len(picked) >= min_count:
                 break
             if sources[item['source'].casefold()] >= max_src or not can_add(item, enforce_coding=enforce):
                 continue
-            if len(articles) >= NEWS_MIN and (
+            if len(picked) >= min_count and (
                 item['technical_score'] < EXTRA_SCORE_FLOOR or item.get('evidence') == '社区实践'
             ):
                 continue
             add(item)
 
-    # 4. If a core axis is still missing across the whole report, prefer recent (<=14d) high-score empirical backfill first.
     recent_old = [i for i in old if (day - date.fromisoformat(i['date'])).days < S_TIER_BACKFILL_DAYS]
     older_old = [i for i in old if (day - date.fromisoformat(i['date'])).days >= S_TIER_BACKFILL_DAYS]
-    missing_axes = [
-        a for a in CORE_AXES
-        if a not in covered_axes and not any(a in item_axes(i) for i in articles)
-    ]
-    for axis in missing_axes:
-        if len(articles) >= NEWS_MAX:
-            break
+
+    if allow_s_tier_backfill:
+        missing_axes = [
+            a for a in CORE_AXES
+            if a not in covered_axes and not any(a in item_axes(i) for i in picked)
+        ]
+        for axis in missing_axes:
+            if len(picked) >= max_count:
+                break
+            for item in recent_old + older_old:
+                if (axis in item_axes(item) and item['technical_score'] >= EXTRA_SCORE_FLOOR
+                        and item.get('evidence') in EMPIRICAL_EVIDENCE and can_add(item)):
+                    add(item)
+                    break
+
+        recent_s_tier = [
+            i for i in recent_old
+            if i['technical_score'] >= S_TIER_BACKFILL_FLOOR and i.get('evidence') in S_TIER_EVIDENCE
+        ]
+        s_tier_added = 0
+        for axis in CORE_AXES:
+            if len(picked) >= max_count or s_tier_added >= 2:
+                break
+            if any(axis in item_axes(i) for i in picked):
+                continue
+            for item in recent_s_tier:
+                if axis in item_axes(item) and can_add(item):
+                    add(item)
+                    s_tier_added += 1
+                    break
+        if len(picked) < max_count and s_tier_added < 2 and not any(i.get('evidence') == '独立实测' for i in picked):
+            for item in recent_s_tier:
+                if item.get('evidence') == '独立实测' and can_add(item):
+                    add(item)
+                    s_tier_added += 1
+                    break
+
+    # Guarantee minimum min_count using backfill (preferring recent high-score items first).
+    for enforce, max_src in ((True, 1), (True, 2), (False, 2)):
         for item in recent_old + older_old:
-            if (axis in item_axes(item) and item['technical_score'] >= EXTRA_SCORE_FLOOR
-                    and item.get('evidence') in EMPIRICAL_EVIDENCE and can_add(item)):
-                add(item)
+            if len(picked) >= min_count:
                 break
+            if sources[item['source'].casefold()] >= max_src or not can_add(item, enforce_coding=enforce):
+                continue
+            add(item)
 
-    # 4b. Allow up to 2 recent (<=14d) S-tier empirical (>=85) backfills if news still lacks a core axis or 独立实测.
-    recent_s_tier = [
-        i for i in recent_old
-        if i['technical_score'] >= S_TIER_BACKFILL_FLOOR and i.get('evidence') in S_TIER_EVIDENCE
-    ]
-    s_tier_added = 0
-    for axis in CORE_AXES:
-        if len(articles) >= NEWS_MAX or s_tier_added >= 2:
-            break
-        if any(axis in item_axes(i) for i in articles):
-            continue
-        for item in recent_s_tier:
-            if axis in item_axes(item) and can_add(item):
-                add(item)
-                s_tier_added += 1
-                break
-    if len(articles) < NEWS_MAX and s_tier_added < 2 and not any(i.get('evidence') == '独立实测' for i in articles):
-        for item in recent_s_tier:
-            if item.get('evidence') == '独立实测' and can_add(item):
-                add(item)
-                s_tier_added += 1
-                break
+    return picked, used, coding_used
 
-    # 5. Guarantee minimum NEWS_MIN using backfill if needed.
-    for enforce in (True, False):
-        for item in old:
-            if len(articles) >= NEWS_MIN:
-                break
-            if can_add(item, enforce_coding=enforce):
-                add(item)
 
-    return articles
+def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS_MAX):
+    """Select balanced Section 2: 4 engineering dynamics + 4 high-value papers."""
+    eng_pool = [i for i in news if i['kind'] != '论文']
+    paper_pool = [i for i in news if i['kind'] == '论文']
+    eng, used_after_eng, coding_used = _pick_group(
+        eng_pool, used_keys, covered_axes, day, ENG_NEWS_MIN, ENG_NEWS_MAX, coding_budget,
+        allow_s_tier_backfill=True,
+    )
+    remaining_coding = max(0, coding_budget - coding_used)
+    axes_so_far = set(covered_axes) | {a for i in eng for a in item_axes(i)}
+    papers, _, _ = _pick_group(
+        paper_pool, used_after_eng, axes_so_far, day, PAPERS_MIN, PAPERS_MAX, remaining_coding,
+        allow_s_tier_backfill=False,
+    )
+    return eng, papers
 
 
 def select_weekly_stars(report):
@@ -698,10 +715,19 @@ def select(report, day, history, *, retained=None):
                 proj_coding = sum(1 for i in group if i.get('domain') == 'Coding Agent')
                 group_axes = {a for i in group for a in item_axes(i)}
                 news_coding_budget = min(CODING_NEWS_MAX, max(0, CODING_TOTAL_MAX - proj_coding))
-                articles = _pick_articles(news, used, group_axes, day, coding_budget=news_coding_budget)
-                choice = sorted(group, key=rank) + sorted(articles, key=rank)
-                complete = (PROJECTS_MIN <= count <= PROJECTS_MAX and NEWS_MIN <= len(articles) <= NEWS_MAX)
-                min_filled = min(count, PROJECTS_MIN) + min(len(articles), NEWS_MIN)
+                eng_articles, paper_articles = _pick_articles(news, used, group_axes, day, coding_budget=news_coding_budget)
+                articles = sorted(eng_articles, key=rank) + sorted(paper_articles, key=rank)
+                choice = sorted(group, key=rank) + articles
+                complete = (
+                    PROJECTS_MIN <= count <= PROJECTS_MAX
+                    and ENG_NEWS_MIN <= len(eng_articles) <= ENG_NEWS_MAX
+                    and PAPERS_MIN <= len(paper_articles) <= PAPERS_MAX
+                )
+                min_filled = (
+                    min(count, PROJECTS_MIN)
+                    + min(len(eng_articles), ENG_NEWS_MIN)
+                    + min(len(paper_articles), PAPERS_MIN)
+                )
                 article_axes = {a for i in articles for a in item_axes(i)}
                 total_axes = len((group_axes | article_axes) & set(CORE_AXES))
                 section_axes = len(group_axes & set(CORE_AXES)) + len(article_axes & set(CORE_AXES))
@@ -747,13 +773,17 @@ def select(report, day, history, *, retained=None):
 
 def require_complete(items):
     hot = [i for i in items if i.get('section') in HOT]
-    news = [i for i in items if i.get('section') in INFRA]
-    if not (PROJECTS_MIN <= len(hot) <= PROJECTS_MAX) or not (NEWS_MIN <= len(news) <= NEWS_MAX):
+    eng = [i for i in items if i.get('section') in INFRA and i.get('kind') != '论文']
+    papers = [i for i in items if i.get('section') in INFRA and i.get('kind') == '论文']
+    if (not (PROJECTS_MIN <= len(hot) <= PROJECTS_MAX)
+            or not (ENG_NEWS_MIN <= len(eng) <= ENG_NEWS_MAX)
+            or not (PAPERS_MIN <= len(papers) <= PAPERS_MAX)):
         raise RuntimeError(
             f"开源项目 {len(hot)}/{PROJECTS_MIN}-{PROJECTS_MAX}，"
-            f"技术动态 {len(news)}/{NEWS_MIN}-{NEWS_MAX}，停止发布"
+            f"工程动态 {len(eng)}/{ENG_NEWS_MIN}-{ENG_NEWS_MAX}，"
+            f"相关论文 {len(papers)}/{PAPERS_MIN}-{PAPERS_MAX}，停止发布"
         )
-    if items != sorted(hot, key=rank) + sorted(news, key=rank):
+    if items != sorted(hot, key=rank) + sorted(eng, key=rank) + sorted(papers, key=rank):
         raise RuntimeError("日报未按栏目和重要性排序，停止发布")
     used = set()
     for item in items:
@@ -826,23 +856,29 @@ def render(report, day):
     title = ' · '.join(filter(None, ('Agent 底座与编排技术日报', edition, str(day))))
     blocks = ['# ' + title]
     hot = [i for i in items if i['section'] in HOT]
-    news = [i for i in items if i['section'] in INFRA]
+    eng_news = [i for i in items if i['section'] in INFRA and i.get('kind') != '论文']
+    papers = [i for i in items if i['section'] in INFRA and i.get('kind') == '论文']
     if items:
         axis_counts = Counter(a for i in items for a in item_axes(i))
         multi_hit = sum(1 for i in items if len(item_axes(i)) >= 2)
         axis_parts = [f"{a} {axis_counts[a]}" for a in CORE_AXES]
         empirical = sum(1 for i in items if i.get('evidence') in EMPIRICAL_EVIDENCE)
         blocks.append(
-            f"**关注点命中**：综合命中 {multi_hit}/{len(items)}（{' · '.join(axis_parts)}｜项目 {len(hot)} · 动态 {len(news)} · 实测依据 {empirical}/{len(items)}）"
+            f"**关注点命中**：综合命中 {multi_hit}/{len(items)}（{' · '.join(axis_parts)}｜项目 {len(hot)} · 动态 {len(eng_news)} · 论文 {len(papers)} · 实测依据 {empirical}/{len(items)}）"
         )
-    for sections, heading in ((HOT, '开源底座与热门项目'), (INFRA, '编排、调度与底座动态')):
-        group = [i for i in items if i['section'] in sections]
+    sections_spec = [
+        (hot, '开源底座与热门项目'),
+        (eng_news, '编排、调度与底座动态 · 工程动态'),
+        (papers, '编排、调度与底座动态 · 相关论文'),
+    ]
+    for group, heading in sections_spec:
         if group:
             blocks.append(f'**{heading} · {len(group)}**')
         for idx, i in enumerate(group, 1):
             summary = i['summary']
-            if not summary.strip() or len(summary) > 85:
-                raise RuntimeError('摘要应为 1 至 85 字的完整短句')
+            max_sum = 115 if i.get('kind') == '论文' else 85
+            if not summary.strip() or len(summary) > max_sum:
+                raise RuntimeError(f'摘要应为 1 至 {max_sum} 字的完整短句')
             impact = i.get('impact', '').strip()
             takeaway = i.get('test', '').strip()
             axes = item_axes(i)
@@ -869,16 +905,14 @@ def render(report, day):
                     source += ' · ' + markdown_link('佐证', i['reference'])
                 heat = news_heat(i)
                 meta = f"{tier} · {source} · {cred} · {heat} · {i['date'][5:]}{tag}"
-            lines = [
-                f"**{idx}. {badge}{plain(i['title'])}**",
-                plain(summary),
-            ]
-            if impact:
-                lines.append(f"依据：{plain(impact)}")
+            lines = [f"**{idx}. {badge}{plain(i['title'])}**"]
             if takeaway:
-                lines.append(f"落地：{plain(takeaway)}")
+                lines.append(f"要点：{plain(takeaway)}")
             lines.append(meta)
-            blocks.append('<br>\n'.join(lines))
+            quote_lines = [f"> 简介：{plain(summary)}"]
+            if impact:
+                quote_lines.append(f"> 依据：{plain(impact)}")
+            blocks.append('<br>\n'.join(lines) + '\n' + '<br>\n'.join(quote_lines))
     weekly = report.get('weekly_stars') or []
     if weekly:
         blocks.append(f'**GitHub Agent 周涨星榜 · Top {len(weekly)}**')
@@ -889,7 +923,7 @@ def render(report, day):
             gain_text = f"周增 +{w['gain']:,} ★（+{rate:.1f}%，总 {fmt_num(w['stars'])} ★）"
             gain_link = markdown_link(gain_text, w.get('source_url') or 'https://github.com/trending?since=weekly')
             rows.append(
-                f"**{idx}. {repo_link}** · {gain_link} · {plain(w['tag'])}<br>\n{plain(w['pitch'])}"
+                f"**{idx}. {repo_link}** · {gain_link} · {plain(w['tag'])}\n> {plain(w['pitch'])}"
             )
         blocks.extend(rows)
     return '\n\n'.join(blocks)
@@ -946,8 +980,9 @@ def archive(report, day, history):
     report['items'] = select(report, day, history, retained=retained)
     report['weekly_stars'] = select_weekly_stars(report)
     hot = [i for i in report['items'] if i.get('section') in HOT]
-    news = [i for i in report['items'] if i.get('section') in INFRA]
-    if len(hot) < PROJECTS_MIN or len(news) < NEWS_MIN:
+    eng = [i for i in report['items'] if i.get('section') in INFRA and i.get('kind') != '论文']
+    papers = [i for i in report['items'] if i.get('section') in INFRA and i.get('kind') == '论文']
+    if len(hot) < PROJECTS_MIN or len(eng) < ENG_NEWS_MIN or len(papers) < PAPERS_MIN:
         save(STATE / f'{day}.pending', json.dumps(retained, ensure_ascii=False))
     require_complete(report['items'])
     save(STATE / f'{day}.md', render(report, day) + '\n')

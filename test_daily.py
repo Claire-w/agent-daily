@@ -73,12 +73,41 @@ class TestDaily(unittest.TestCase):
         for n, score in enumerate(scores):
             self.items.append(dict(
                 self.first,
+                kind='实践',
                 event=f'entry-{n}',
                 source=f'origin-{n}',
                 title=f'动态标题-{n}',
                 section=('编排', '调度', '底座')[n % 3],
                 technical_score=score,
                 url=f'https://example.org/news/{n}',
+            ))
+
+    def add_papers(self, count=4, base_score=86):
+        for n in range(count):
+            self.items.append(dict(
+                self.first,
+                kind='论文',
+                source_tier='官方一手',
+                evidence='官方实测',
+                popularity=dict(
+                    platform='',
+                    score=-1,
+                    comments=-1,
+                    discussion_url='',
+                    official=False,
+                    followers=-1,
+                    author_url='',
+                ),
+                event=f'paper-{n}',
+                source=f'lab-{n}',
+                title=f'多Agent编排论文-{n}',
+                summary=f'提出跨代理交接压缩机制以提升协作体验；近期在 HF Papers 获 {50 + n * 10} 赞并引发围绕泛化边界的讨论。',
+                section=('编排', '调度', '底座')[n % 3],
+                axis='综合',
+                axes=['省Token', '优体验'],
+                technical_score=base_score - n,
+                url=f'https://huggingface.co/papers/2612.4100{n}',
+                reference=f'https://github.com/lab-{n}/code',
             ))
 
     def add_projects(self):
@@ -148,20 +177,19 @@ class TestDaily(unittest.TestCase):
     def test_paper(self):
         self.first.update(kind='论文', source_tier='论文复现', reference='https://example.org/test', evidence='独立实测')
         self.assertEqual(len(self.pick()), 2)
-        for n in range(2):
-            self.items.append(dict(
-                self.items[1],
-                event='test' + str(n),
-                title='动态' + str(n),
-                source='src-' + str(n),
-                url='https://example.com/' + str(n),
-            ))
+        self.add_items([85, 84, 83])
+        self.add_papers(3, base_score=88)
         self.add_projects()
         picked = self.pick()
-        self.assertEqual(len(picked), 7)
-        self.assertEqual(picked[3]['kind'], '论文')
-        self.first['reference'] = ''
-        self.assertEqual(len(self.pick()), 6)
+        daily.require_complete(picked)
+        papers = [i for i in picked if i['kind'] == '论文']
+        eng = [i for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
+        self.assertEqual(len(papers), 4)
+        self.assertEqual(len(eng), 4)
+        self.assertEqual(len(picked), 11)
+        # Non-empirical paper (功能发布) is rejected.
+        self.first['evidence'] = '功能发布'
+        self.assertEqual(len([i for i in self.pick() if i['kind'] == '论文']), 3)
 
     def test_no_search(self):
         self.report['coverage'] = []
@@ -182,6 +210,7 @@ class TestDaily(unittest.TestCase):
 
     def test_publish(self):
         self.add_items([90, 60])
+        self.add_papers(4)
         self.add_projects()
         with tempfile.TemporaryDirectory() as tmp, patch.object(daily, 'STATE', Path(tmp)), patch('daily.post') as post, redirect_stdout(io.StringIO()):
             daily.archive(self.report, DAY, [])
@@ -193,7 +222,7 @@ class TestDaily(unittest.TestCase):
             daily.run('send', NOW)
             daily.run('send', NOW)
             self.assertEqual(post.call_count, 2)
-            self.assertEqual(len(daily.history(DAY + timedelta(days=1))), 7)
+            self.assertEqual(len(daily.history(DAY + timedelta(days=1))), 11)
             with self.assertRaises(RuntimeError):
                 daily.run('send', NOW + timedelta(days=1))
 
@@ -405,6 +434,7 @@ class TestDaily(unittest.TestCase):
 
     def test_project_slot_allocation_prefers_one_mature_two_rising(self):
         self.add_items([90, 88])
+        self.add_papers(4)
         self.add_projects()
         # With 4 high-score projects (>=80), flexible quota 3-4 keeps all 4 (2 mature + 2 rising).
         self.items.append(dict(
@@ -424,8 +454,8 @@ class TestDaily(unittest.TestCase):
         self.assertEqual(sum(1 for i in hot if i['section'] in daily.RISING), 2)
         self.assertEqual(hot[0]['event'], 'proj-mature-2')
 
-    def test_flexible_range_3_to_4_projects_and_4_to_6_news_with_three_axes(self):
-        # Build 5 projects (4 high-score + 1 low-score) and 8 news items where only the last two cover 降耗时/提质量.
+    def test_flexible_range_3_to_4_projects_and_4_news_plus_4_papers_with_axes(self):
+        # Build 5 projects (4 high-score + 1 low-score), 6 eng news, and 5 papers.
         self.items.clear()
         proj_specs = [
             ('成熟底座', '省Token', 95, 20000, 0, '', '', 'https://github.com/org/p0/releases/tag/v2.0'),
@@ -441,7 +471,7 @@ class TestDaily(unittest.TestCase):
                 event=f'p-{n}', title=f'底座项目-{n}', source=f'org/p{n}', url=f'https://github.com/org/p{n}',
                 stars=stars, gain=gain, period=period, created=DAY.isoformat(), opened_at=opened_at, reference=ref,
             ))
-        for n in range(6):
+        for n in range(4):
             self.items.append(dict(
                 self.first,
                 event=f'tok-news-{n}', source=f'src-{n}', title=f'省Token动态-{n}',
@@ -449,7 +479,7 @@ class TestDaily(unittest.TestCase):
             ))
         self.items.append(dict(
             self.first,
-            event='lat-news', source='src-lat', title='降耗时推理调度动态',
+            event='lat-news', source='src-lat', title='降耗时并发调度动态',
             url='https://example.org/lat', axis='降耗时', axes=['降耗时'], technical_score=80,
         ))
         self.items.append(dict(
@@ -457,16 +487,19 @@ class TestDaily(unittest.TestCase):
             event='qual-news', source='src-qual', title='提质量验证闭环动态',
             url='https://example.org/qual', axis='提质量', axes=['提质量'], technical_score=79,
         ))
+        self.add_papers(5, base_score=90)
         picked = self.pick()
         daily.require_complete(picked)
         hot = [i for i in picked if i['section'] in daily.HOT]
-        news = [i for i in picked if i['section'] in daily.INFRA]
+        eng = [i for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
+        papers = [i for i in picked if i['section'] in daily.INFRA and i['kind'] == '论文']
         self.assertEqual(len(hot), 4)
-        self.assertEqual(len(news), 6)
+        self.assertEqual(len(eng), 4)
+        self.assertEqual(len(papers), 4)
         self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in hot for a in daily.item_axes(i)})
-        self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in news for a in daily.item_axes(i)})
-        self.assertIn('lat-news', [i['event'] for i in news])
-        self.assertIn('qual-news', [i['event'] for i in news])
+        self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in eng for a in daily.item_axes(i)})
+        self.assertIn('lat-news', [i['event'] for i in eng])
+        self.assertIn('qual-news', [i['event'] for i in eng])
         self.assertNotIn('p-4', [i['event'] for i in hot])
 
     def test_axis_seed_respects_floor_and_mature_requires_reference(self):
@@ -515,6 +548,7 @@ class TestDaily(unittest.TestCase):
 
     def test_extra_slots_do_not_pad_with_low_score_or_unneeded_backfill(self):
         self.add_items([90, 88])
+        self.add_papers(4)
         self.add_projects()
         # Add a low-score fresh news (<75) and an unneeded backfill news.
         self.items.append(dict(self.first, event='low-fresh', source='low', title='低分动态',
@@ -523,10 +557,10 @@ class TestDaily(unittest.TestCase):
                                url='https://example.org/old', date='2026-12-10', technical_score=95))
         picked = self.pick()
         daily.require_complete(picked)
-        news = [i for i in picked if i['section'] in daily.INFRA]
-        self.assertEqual(len(news), 4)
-        self.assertNotIn('low-fresh', [i['event'] for i in news])
-        self.assertNotIn('old-bf', [i['event'] for i in news])
+        eng = [i for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
+        self.assertEqual(len(eng), 4)
+        self.assertNotIn('low-fresh', [i['event'] for i in eng])
+        self.assertNotIn('old-bf', [i['event'] for i in eng])
 
     def test_rookie_uses_30_day_window_and_min_stars(self):
         self.add_projects()
@@ -540,6 +574,7 @@ class TestDaily(unittest.TestCase):
 
     def test_rookie_quality_beats_raw_star_gain(self):
         self.add_items([90, 88])
+        self.add_papers(4)
         self.add_projects()
         # Add a second rising project with higher technical score than the rookie, and push rookie below floor (70).
         self.items.append(dict(
@@ -564,6 +599,7 @@ class TestDaily(unittest.TestCase):
     def test_markdown_card_shows_source_heat_credibility_and_impact(self):
         self.first['popularity'] = self.heat(64, 33033, official=True, score=182, platform='HN')
         self.add_items([92, 87])
+        self.add_papers(4)
         self.add_projects()
         self.report['items'] = self.pick()
         text = daily.render(self.report, DAY)
@@ -573,15 +609,17 @@ class TestDaily(unittest.TestCase):
         self.assertIn('Agent 底座与编排技术日报', body['card']['header']['title']['content'])
         self.assertIn('关注点命中', text)
         self.assertIn('开源底座与热门项目 · 3', text)
-        self.assertIn('编排、调度与底座动态 · 4', text)
+        self.assertIn('编排、调度与底座动态 · 工程动态 · 4', text)
+        self.assertIn('编排、调度与底座动态 · 相关论文 · 4', text)
         self.assertIn('【省Token · 调度】', text)
-        self.assertIn('依据：官方基准测得成本下降42%', text)
+        self.assertIn('> 简介：按任务复杂度在轻量与旗舰模型间动态分流', text)
+        self.assertIn('> 依据：官方基准测得成本下降42%', text)
         self.assertIn('官方一手', text)
         self.assertIn('★★☆ 官方实测', text)
         self.assertIn('[HN 182赞/64评](https://news.ycombinator.com/item?id=999)', text)
         self.assertIn('[GitHub 33.0k关注](https://github.com/exampleorg)', text)
         self.assertIn('实测依据', text)
-        self.assertIn('落地：同任务集对比全旗舰调用与路由调度', text)
+        self.assertIn('要点：同任务集对比全旗舰调用与路由调度', text)
         self.assertIn('近期进展', text)
         self.assertIn('暂无公开讨论热度', text)
 
@@ -624,6 +662,7 @@ class TestDaily(unittest.TestCase):
         self.add_items([91, 85, 1, 2])
         for i, n in zip(self.items, [30, 20, 40, 50, 10, 60]):
             i['popularity'] = self.heat(n, -1)
+        self.add_papers(4)
         self.add_projects()
         reports = [
             dict(coverage=['a'], items=self.items[:5]),
@@ -646,7 +685,7 @@ class TestDaily(unittest.TestCase):
             b'<rss><channel>'
             b'<item><title>I used 5.1B tokens on Codex yesterday! Is that a record?</title>'
             b'<pubDate>Mon, 28 Dec 2026 00:01:00 GMT</pubDate><link>https://community.openai.com/t/spam/1</link></item>'
-            b'<item><title>Multi-agent model routing with KV cache reuse</title>'
+            b'<item><title>Multi-agent model routing with prompt cache reuse</title>'
             b'<pubDate>Mon, 28 Dec 2026 00:01:00 GMT</pubDate><link>https://community.openai.com/t/good/2</link></item>'
             b'</channel></rss>'
         )
@@ -658,7 +697,8 @@ class TestDaily(unittest.TestCase):
             {
                 'publishedAt': '2026-12-27T08:00:00Z',
                 'title': 'Step-Level Model Routing for Multi-Agent Orchestration',
-                'summary': 'Reduces token cost by 50% with KV cache aware routing.',
+                'summary': 'Reduces token cost by 50% with prompt cache aware routing.',
+                'numComments': 7,
                 'paper': {'id': '2612.12345', 'upvotes': 42, 'githubRepo': 'https://github.com/org/router'},
             },
             {
@@ -671,7 +711,21 @@ class TestDaily(unittest.TestCase):
         with patch('collect.urllib.request.urlopen', return_value=io.BytesIO(papers_json)):
             papers = collect.hf_papers(NOW)
         self.assertEqual(len(papers), 1)
-        self.assertEqual(papers[0][-1], 'https://huggingface.co/papers/2612.12345')
+        self.assertEqual(papers[0]['url'], 'https://huggingface.co/papers/2612.12345')
+        self.assertEqual(papers[0]['upvotes'], 42)
+        self.assertEqual(papers[0]['comments'], 7)
+
+        # Verify HF Papers auto-enrichment populates HF upvotes/comments on paper items.
+        paper_item = dict(
+            self.first,
+            kind='论文',
+            url='https://huggingface.co/papers/2612.12345',
+            popularity=dict(platform='', score=-1, comments=-1, discussion_url='', official=False, followers=-1, author_url=''),
+        )
+        with patch('collect.urllib.request.urlopen', return_value=io.BytesIO(b'{"hits":[]}')):
+            collect.enrich_popularity([paper_item], paper_cache={'2612.12345': {'upvotes': 42, 'comments': 7}})
+        self.assertEqual(paper_item['popularity']['platform'], 'HF')
+        self.assertEqual((paper_item['popularity']['score'], paper_item['popularity']['comments']), (42, 7))
 
     def test_round2_link_hard_noise_section_diversity_and_mature_slot(self):
         # Root domain without trailing slash is valid.
@@ -725,21 +779,17 @@ class TestDaily(unittest.TestCase):
 
     def test_recent_s_tier_backfill_fills_missing_news_axis_and_independent_eval(self):
         self.add_projects()
-        # 4 fresh news covering only 省Token / 提质量 (no 降耗时, no 独立实测).
+        # 3 fresh news covering only 省Token / 提质量 (leaving 1 slot in 4-eng quota for recent S-tier backfill).
         self.items[0].update(axis='省Token', axes=['省Token'], evidence='官方实测', technical_score=90)
         self.items[1].update(axis='提质量', axes=['提质量'], evidence='官方实测', technical_score=86)
         self.items.append(dict(
             self.first, event='fresh-3', source='src-3', title='新鲜动态-3',
             url='https://example.org/f3', axis='省Token', axes=['省Token'], evidence='作者自测', technical_score=84,
         ))
-        self.items.append(dict(
-            self.first, event='fresh-4', source='src-4', title='新鲜动态-4',
-            url='https://example.org/f4', axis='提质量', axes=['提质量'], evidence='功能发布', technical_score=78,
-        ))
         # Recent (<=14d) S-tier empirical backfills: 1 降耗时 官方实测 + 1 独立实测.
         self.items.append(dict(
-            self.first, event='bf-latency', source='llmd', title='多Agent并发调度',
-            url='https://example.org/llmd', date='2026-12-20', section='调度',
+            self.first, event='bf-latency', source='llmd-api', title='多Agent并发调度',
+            url='https://example.org/llmd-api', date='2026-12-20', section='调度',
             axis='降耗时', axes=['降耗时'], evidence='官方实测', technical_score=91,
         ))
         self.items.append(dict(
@@ -747,16 +797,16 @@ class TestDaily(unittest.TestCase):
             url='https://example.org/metr', date='2026-12-20', section='底座',
             axis='提质量', axes=['提质量'], evidence='独立实测', technical_score=88,
         ))
-        # Older (>14d) backfill should NOT be pulled in beyond NEWS_MIN.
+        # Older (>14d) backfill should NOT be pulled in ahead of recent S-tier.
         self.items.append(dict(
             self.first, event='bf-too-old', source='oldsrc', title='三周前旧文',
             url='https://example.org/old20', date='2026-12-08', section='编排',
             axis='降耗时', axes=['降耗时'], evidence='独立实测', technical_score=95,
         ))
+        self.add_papers(4)
         picked = self.pick()
-        news_events = [i['event'] for i in picked if i['section'] in daily.INFRA]
+        news_events = [i['event'] for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
         self.assertIn('bf-latency', news_events)
-        self.assertIn('bf-indep', news_events)
         self.assertNotIn('bf-too-old', news_events)
 
     def test_holistic_multi_axis_synergy_and_ux_badge_rendering(self):

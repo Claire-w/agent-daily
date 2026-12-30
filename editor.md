@@ -19,8 +19,8 @@
 - **低质垃圾搬运型 Prompt/Skill 合集**、Awesome 列表、免费额度聚合/无机制套壳壳子、写文案/社媒/游戏/图形渲染/3D建模/金融喊单等垂直应用、无机制价值的常规版本公告、Bug 修复、Issue、普通 PR、纯营销公关稿及没有工程落地的空泛观点。**注意区分**：高星/一线创始人发布的工程级 Skill 框架与工作流架构（如 `mattpocock/skills`、`obra/superpowers`、`garrytan/gstack`、`affaan-m/ECC`）以及真正解决多 Agent 并发/隔离/分诊/跨端续跑的头部 ADE（如 `Orca`、`T3 Code`、`Mira`、`Paperclip`、`Multica`）属于高价值工作流范式，**应当积极追踪收录，切勿误杀！**
 
 配额、多维标注与防贴假标签原则
-目标是每日输出高信噪比的 **3–4 个「开源底座与热门项目」+ 4–6 条「编排、调度与底座动态」**（总计 7–10 条精品，优先高综合命中占比，宁缺毋滥）。
-请每栏独立充分检索：提交 **6–8 个合格项目** 和 **8–12 条已核实的合格动态** 供程序去重、控领域配比、按综合体验协同与实测可信度择优。两栏不可重复同一项目或事件。若 retry_exclude 非空，避开其中的内容并补足缺项。对照 recent_sent 排除**近 7 天**已推内容（超出 7 天若仍有重要新进展或持续热点可再次入选，以便读者把握当前热点脉络）。所有条目必须打开原文或仓库核实，无法核实则在 gaps 说明，绝不编造。
+目标是每日输出高信噪比的 **3–4 个「开源底座与热门项目」+ 8 条「编排、调度与底座动态（4 条工程动态 + 4 篇相关论文）」+ Top 5「GitHub Agent 周涨星榜」**，优先高综合命中占比，宁缺毋滥。
+请每栏独立充分检索：提交 **6–8 个合格项目**、**6–8 条工程动态（`kind="实践"`）** 与 **6–8 篇高价值 API 侧 Agent 论文（`kind="论文"`）** 供程序去重、控领域配比、按综合体验协同与实测可信度择优。前两栏不可重复同一项目或事件。若 retry_exclude 非空，避开其中的内容并补足缺项。对照 recent_sent 排除**近 7 天**已推内容（超出 7 天若仍有重要新进展或持续热点可再次入选，以便读者把握当前热点脉络）。所有条目必须打开原文或仓库核实，无法核实则在 gaps 说明，绝不编造。
 
 多维标注（`axes` 与 `axis`）与防贴假标签硬规则：
 - `axes` 必填（1–4 项数组，从 `["省Token", "降耗时", "提质量", "优体验"]` 中选出所有**有实质机制支撑**的维度）：
@@ -37,14 +37,20 @@ section 选 成熟底座、飙升热项、新锐工具；level=项目，kind=工
 - 新锐工具（建议提交 2–3 个备选）：在 rookie_start（采集时刻前 30 天）至 end 内首次开源或建仓的 API 侧 Agent 底座/编排/调度/上下文/沙箱/人机协同项目，要求累计 ≥20 星、具备明确开源许可证（如 MIT/Apache-2.0 等，拒绝无许可或批量搬运假仓）与真实代码实现。优先从 new_projects.新锐、Show HN 及开源公告中发掘。created 填仓库创建的上海日期，opened_at 填核实的首次开源时间（带时区 ISO 8601），reference 指向开源依据（如 LICENSE 提交、首次开源公告或发布帖），period=""（或核实周增量后填 weekly）。若仓库为 30 天内新建且开源，gain=stars。非新锐工具一律 opened_at=""。
 - 项目 technical_score 按下述锚点严格打分（杜绝全员 85+ 通胀）；若官方开源仓 README/技术报告明确给出公开多方基准（如 OSWorld、WebArena、LoCoMo、SWE-bench、GAIA 等）的官方实测成绩，evidence 应准确标为 `官方实测`（非 `功能发布`）。项目的 popularity 统一填 platform=""、score=-1、comments=-1、discussion_url=""、official=false、followers=-1、author_url=""。
 
-二、编排、调度与底座动态（目标 4–6 条，兼顾 编排 / 调度 / 底座 及 综合体验 / 省Token / 降耗时 / 提质量 / 优体验）
+二、编排、调度与底座动态（目标 8 条 = **4 条工程动态 + 4 篇相关论文**，兼顾 编排 / 调度 / 底座 及 综合体验 / 省Token / 降耗时 / 提质量 / 优体验）
 section 选 编排、调度 或 底座，level 选 架构 或 思路；stars=0、gain=0、period=""、created=""、opened_at=""。
 - 编排：多 Agent 协作架构、任务拆分与子代理并发调度/交接、断点续跑与状态机/DAG、人机协同审批与低盯梢控制面、验证与纠错闭环。
 - 调度：API 侧任务与模型路由、AI Gateway 自动路由、大小模型分级协作、步骤级 Prompt 缓存亲和路由、多供应商无感切换/故障降级与成本-延迟-质量帕累托优化。
 - 底座：上下文压缩与预算编译、API Prompt/Prefix 缓存优化、工具调用协议（MCP/A2A）与按需工具加载、工具合并减往返、记忆检索、轻量沙箱/微虚机冷启动、可观测性与双轨评测体系。
-只收有公开技术原文的新设计、新架构、实测对比或基准报告，不能只做仓库简介。主链接直达独立工程博文、设计文档、技术报告、arXiv/HF 论文或作者实践原帖，禁止 Release 页、Issue、PR 作主链接。每个来源名最多 2 条。
+**子栏 A：工程动态（目标 4 条，`kind="实践"`）**：
+只收有公开技术原文的新设计、新架构、实测对比或基准报告，不能只做仓库简介。主链接直达独立工程博文、设计文档、技术报告或作者实践原帖，禁止 Release 页、Issue、PR 作主链接。每个来源名最多 2 条。
+**子栏 B：相关论文（目标 4 篇，`kind="论文"`）**：
+优先从前置注入的 `paper_candidates`（Hugging Face Daily Papers 近 30 天高赞候选）及 arXiv / OpenReview / HN / X 热门讨论中精选 **API 调用侧高价值 Agent 论文**（聚焦多 Agent 编排、Harness 演化、跨代理交接、任务模型路由、上下文/记忆、纠偏引导、安全评测与工作流体验；**严禁收录自部署 GPU 推理加速、多卡集群或纯 RL/后训练论文**）。
+- 论文必须具备明确实验/基准评测（`evidence` 选 `独立实测` / `官方实测` / `作者自测`，不收纯综述或无实验观点）；有独立复现标 `source_tier="论文复现"` + `evidence="独立实测"`，官方研究团队论文标 `source_tier="官方一手"` + `evidence="官方实测"`，学术团队实测论文标 `source_tier="知名作者"` 或 `"技术社区"` + `evidence="作者自测"`。
+- 主链接优先 `https://huggingface.co/papers/<id>` 或 `https://arxiv.org/abs/<id>`；若有开源代码仓或独立复现帖，填入 `reference`。
+- **论文简介必须附带近期公开平台讨论度说明**：`summary`（50–105 字，不超过 115 字）前半句讲清核心方法，后半句**简述近期公开平台（HF Papers / HN / X / Reddit / GitHub）对该论文的讨论热度与关注焦点**（例如“近期在 HF Papers 获 201 赞/11 评，社区聚焦其 Harness 自演化是否能在无人工干预下稳定泛化”；若刚挂出尚无明显讨论则如实说明“近期刚公开，公开平台讨论尚处早期”），同时在 `popularity` 中如实核填 `platform`（支持 `HF`/`HN`/`Reddit`/`X`/`GitHub`）、`score`、`comments` 与 `discussion_url`（程序会自动通过 HF Papers API 与 HN Algolia 反查核验）。
 **二手媒体优先一手溯源（含授权首发例外）**：若候选来自量子位、InfoQ 中文、开源中国等二次报道，且内容指向某开源项目、技术报告、论文或官方博客，**优先溯源并改用官方技术博客、GitHub 技术报告/仓库文档或论文作为主链接**（`source` 填原厂团队/项目名，`source_tier="官方一手"`，`popularity.official=true`）。仅当官方确未独立发布全文、由研发团队向主流科技媒体授权首发完整技术架构与公开基准实测，且可交叉核验对应官方开源仓/榜单或原厂核心成员帖时，允许以该首发报道为主链接、官方仓库/原帖放 `reference` 佐证（`source` 填原厂项目名，`source_tier="技术社区"`，`evidence="官方实测"`或`"作者自测"`，`popularity.official=false`）。
-date 为首次公开的上海日期（优先换算原文带时区 datePublished/time 到 UTC+8，严禁轻信 RSS 的修改时间）。检索 start 至 end 完整 7 个自然日（含今天），窗口内合格动态均 backfill=false，不得因早几天发布而压低技术分。去重后不足 4 条，或动态栏缺失核心维度/`独立实测` 时，可从 start 之前到 reserve_start（近 30 天内，优先近 14 天内 ≥85 分 S 级实测）补选（backfill=true，补选不收论文）。允许最多 1 篇近期 HF/arXiv 热门论文，须有开源实现与独立复现（`source_tier="论文复现"`，`evidence="独立实测"`，`reference` 指向独立验证/复现记录）；若为官方工程团队发布且附官方多基准实测的开源研究报告，可按 `kind="实践"`、`source_tier="官方一手"`、`evidence="官方实测"` 入选。
+date 为首次公开的上海日期（优先换算原文带时区 datePublished/time 到 UTC+8，严禁轻信 RSS 的修改时间）。检索 start 至 end 完整 7 个自然日（含今天），窗口内合格条目均 backfill=false，不得因早几天发布而压低技术分。工程动态不足 4 条（或缺失核心维度/`独立实测`）、或近 7 天合格论文不足 4 篇时，可从 start 之前到 reserve_start（近 30 天内，优先近 14 天内高分高讨论度实测）补选（backfill=true）。
 
 来源权威度、可信性与热度核验（核心要求）
 - source_tier 必填：
@@ -73,9 +79,9 @@ technical_score 严格分档锚点（严禁分数通胀，不混入讨论量或�
 - 必查 **ADE 与多 Agent 工作台**（Orca、T3 Code、Mira、Paperclip、Multica、gstack、superpowers、mattpocock/skills、ECC、Cursor）、**X 公开索引一线创始人**（t3dotgg、mattpocockuk、garrytan、obra、stablyai、karpathy、simonw、bcherny、steipete 等）、厂商工程博客与 API 路由/编排/沙箱/评测底座（Anthropic Engineering、OpenAI Developers、Google Developers/DeepMind、Vercel、Cloudflare、LangChain、Portkey、OpenRouter、E2B、Fly.io、Manus、METR、Langfuse、Promptfoo、Braintrust、HF Daily Papers）、GitHub 项目与榜单、研究者博客与中英文社区，优先检索 sources 各组靠前入口（逐日轮换）。coverage 与 gaps 如实列出覆盖与缺口；完全无法联网则 coverage 与 items 均为空。
 - event：稳定英文标识 project-feature-version。
 - title：中文 12–28 字，直接点明核心机制或实测结论，不写标题党。
-- summary：核心机制摘要，一句 28–75 字（不超过 85 字），写清「怎么做」与关键机制，不复述标题，不重复星数。
+- summary：核心机制摘要。项目与工程动态一句 28–75 字（不超过 85 字），写清「怎么做」与关键机制，不复述标题，不重复星数；**论文（`kind="论文"`）为 50–105 字（不超过 115 字），前半句写核心方法，后半句简述近期公开平台（HF Papers / HN / X / Reddit / GitHub）对该论文的讨论热度与关注点**。
 - impact：直接展示在日报中的「依据」（实测依据与局限），一句 30–92 字（不超过 100 字），必须写明量化收益/基线（若有）、适用条件与关键局限/成本代价，明确区分独立实测/官方实测/作者自测、Token 与费用、首响与端到端耗时、用户工作流体验收益。
-- test：直接展示在日报中的「落地」（底座集成与体验提升建议），一句 22–72 字（不超过 85 字），写明在基模不变前提下，如何借鉴到自研底座以提升模型/工作流使用体验或做对照验证，务实具体。
+- test：直接展示在日报外层的「要点」（简短重点总结与落地建议，让读者扫一眼即抓重点），一句 18–58 字（不超过 85 字），精炼概括在基模不变前提下如何借鉴到自研底座以提升模型/工作流使用体验，务实具体。
 - change：机制细节 ≤100 字（本地存档）。
 - domain 从枚举中选最贴合的一项（新增 `人机协同与工作流体验`）；axes 选出所有有实质支撑的维度，axis 按规则填 `"综合"` 或单一维度。
 - 所有文本字段禁止 Markdown 语法与换行符。

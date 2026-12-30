@@ -51,7 +51,7 @@ SELF_HOSTED_INFERENCE = re.compile(
     r'|expert\s+parallel|\beplb\b|tensor\s+parallel|pipeline\s+parallel'
     r'|\b(?:h100|h200|b200|gb200|gb300|ironwood|tpu|ascend|npu)\b'
     r'|kv[- ]?cache\s+(?:offload|evict|layout|tier|compress|quant|resilien|transfer|pool)'
-    r'|training\s+control\s+plane|asymmetric\s+self-play|\b(?:rlhf|grpo|dpo)\b|pre-?training\s+cluster'
+    r'|training\s+control\s+plane|asymmetric\s+self-play|\b(?:rlhf|grpo|dpo)\b|pre-?training\s+cluster|post-?training'
     r'|自部署推理|推理引擎|推理框架|多卡集群|算子优化|量化解码|专家并行|预填充分离|显存管理|模型训练框架',
     re.I,
 )
@@ -84,6 +84,7 @@ FORUM_SPAM = re.compile(
 )
 
 NEWS_DAYS = 7
+PAPER_POOL_DAYS = 30
 ROOKIE_DAYS = 30
 VALID_LICENSES = {
     'MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', '0BSD',
@@ -284,13 +285,13 @@ def hn_top(now):
 
 
 def hf_papers(now):
-    url = 'https://huggingface.co/api/daily_papers?limit=30'
+    url = 'https://huggingface.co/api/daily_papers?limit=100'
     req = urllib.request.Request(url, headers={'User-Agent': 'AgentDaily/1.0'})
-    with urllib.request.urlopen(req, timeout=10) as res:
+    with urllib.request.urlopen(req, timeout=12) as res:
         entries = json.load(res)
     if not isinstance(entries, list):
         return []
-    start = news_start(now)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=PAPER_POOL_DAYS - 1)
     scored = []
     for entry in entries:
         if not isinstance(entry, dict):
@@ -304,7 +305,7 @@ def hf_papers(now):
         except (ValueError, TypeError):
             continue
         title = ' '.join((entry.get('title') or paper.get('title') or '').split())[:135]
-        summary = ' '.join((entry.get('summary') or paper.get('summary') or '').split())[:320]
+        summary = ' '.join((entry.get('summary') or paper.get('summary') or '').split())[:360]
         combined = title + ' ' + summary
         if not title or is_self_hosted_inference(combined) or not CORE_INFRA.search(combined):
             continue
@@ -312,14 +313,29 @@ def hf_papers(now):
         if not re.fullmatch(r'\d{4}\.\d{4,6}', pid):
             continue
         upvotes = paper.get('upvotes') if type(paper.get('upvotes')) is int else 0
-        has_repo = bool(paper.get('githubRepo'))
+        comments = entry.get('numComments') if type(entry.get('numComments')) is int else 0
+        github_repo = paper.get('githubRepo') or ''
+        github_stars = paper.get('githubStars') if type(paper.get('githubStars')) is int else -1
+        is_fresh = dt >= news_start(now)
         scored.append((
-            has_repo,
-            upvotes,
-            [dt.astimezone(now.tzinfo).isoformat(timespec='minutes'), 'HF Daily Papers', title, f'https://huggingface.co/papers/{pid}'],
+            is_fresh,
+            upvotes + 2 * comments + (10 if github_repo else 0),
+            dt.isoformat(),
+            dict(
+                id=pid,
+                date=dt.astimezone(now.tzinfo).date().isoformat(),
+                title=title,
+                url=f'https://huggingface.co/papers/{pid}',
+                arxiv_url=f'https://arxiv.org/abs/{pid}',
+                upvotes=upvotes,
+                comments=comments,
+                github_repo=github_repo,
+                github_stars=github_stars,
+                summary=summary[:240],
+            ),
         ))
-    scored.sort(key=lambda item: (item[0], item[1], item[2][0]), reverse=True)
-    return [row for _, _, row in scored[:5]]
+    scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [row for _, _, _, row in scored[:18]]
 
 
 def projects(raw, *, rookie=False, extra_owners=()):
@@ -469,7 +485,7 @@ def collect(cfg, now, history=(), extra_owners=()):
                               for repo in cfg['releases']}}
     feeds['daily'] = 'https://github.com/trending?since=daily'
     feeds.update(WEEKLY_TRENDING_FEEDS)
-    feeds['HF Daily Papers'] = 'https://huggingface.co/api/daily_papers?limit=30'
+    feeds['HF Daily Papers'] = 'https://huggingface.co/api/daily_papers?limit=100'
 
     seen_repos = set()
     for row in history:
@@ -540,6 +556,8 @@ def collect(cfg, now, history=(), extra_owners=()):
     else:
         growth['weekly'] = raw_weekly
     growth['weekly_star_pool'] = weekly_pool
+    papers_raw = results.pop('HF Daily Papers', [])
+    growth['paper_candidates'] = papers_raw if isinstance(papers_raw, list) else []
     for name in searches:
         hits = results.pop(name)
         is_new = name.startswith(('新锐', '新秀'))
@@ -549,8 +567,8 @@ def collect(cfg, now, history=(), extra_owners=()):
         else:
             growth[name] = []
     rows = [r for v in results.values() if isinstance(v, list) for r in v]
-    article_sources = set(cfg['feeds']) | {'HF Daily Papers'}
-    # Reserve the candidate budget for articles/papers; version feeds are discovery hints.
+    article_sources = set(cfg['feeds'])
+    # Reserve the candidate budget for articles; version feeds are discovery hints.
     articles = [row for row in rows if row[1] in article_sources]
     releases = [row for row in rows if row[1] not in article_sources]
     candidates = diverse(articles, 50) + diverse(releases, 10)
@@ -582,12 +600,25 @@ def _infer_platform(url):
         return 'X'
     if host == 'github.com':
         return 'GitHub'
+    if host == 'huggingface.co':
+        return 'HF'
     return '论坛'
 
 
-def enrich_popularity(items, repo_cache=None):
-    """Verify public counters from GitHub, HN Algolia, and Reddit JSON endpoints."""
+def _extract_arxiv_id(*urls):
+    for url in urls:
+        if not isinstance(url, str):
+            continue
+        match = re.search(r'(?:arxiv\.org/(?:abs|pdf)/|huggingface\.co/papers/)(\d{4}\.\d{4,6})', url, re.I)
+        if match:
+            return match.group(1)
+    return ''
+
+
+def enrich_popularity(items, repo_cache=None, paper_cache=None):
+    """Verify public counters from GitHub, HN Algolia, Reddit JSON, and Hugging Face Papers."""
     cache = repo_cache or {}
+    pcache = paper_cache or {}
     gh_limited = threading.Event()
     errors = []
     err_lock = threading.Lock()
@@ -696,9 +727,40 @@ def enrich_popularity(items, repo_cache=None):
             except (TypeError, KeyError, IndexError):
                 pass
 
-        # 4. Discover HN discussion matching the article URL (including root domains).
-        url = (item.get('url') or '').rstrip('/')
-        if re.fullmatch(r'https://[a-zA-Z0-9.-]+(?:/[^\s?#]{0,330})?', url):
+        # 3b. Hugging Face Papers upvote/comment verification for papers (arXiv / HF Papers URLs).
+        arxiv_id = _extract_arxiv_id(item.get('url', ''), item.get('reference', ''), heat.get('discussion_url', ''))
+        if arxiv_id:
+            hf_info = pcache.get(arxiv_id)
+            if hf_info is None:
+                hf_raw = fetch(f'https://huggingface.co/api/papers/{arxiv_id}')
+                if isinstance(hf_raw, dict):
+                    hf_info = dict(
+                        upvotes=hf_raw.get('upvotes') if type(hf_raw.get('upvotes')) is int else -1,
+                        comments=-1,
+                    )
+            if isinstance(hf_info, dict):
+                up = hf_info.get('upvotes', -1)
+                cm = hf_info.get('comments', -1)
+                if (type(up) is int and up >= 0) or (type(cm) is int and cm >= 0):
+                    if _engagement(up, cm) > _engagement(heat['score'], heat['comments']) or (
+                            heat['comments'] < 0 and heat['score'] < 0):
+                        heat.update(
+                            platform='HF',
+                            score=up if type(up) is int and up >= 0 else -1,
+                            comments=cm if type(cm) is int and cm >= 0 else -1,
+                            discussion_url=f'https://huggingface.co/papers/{arxiv_id}',
+                        )
+
+        # 4. Discover HN discussion matching the article URL (including root domains & arXiv mirror).
+        search_urls = []
+        raw_url = (item.get('url') or '').rstrip('/')
+        if re.fullmatch(r'https://[a-zA-Z0-9.-]+(?:/[^\s?#]{0,330})?', raw_url):
+            search_urls.append(raw_url)
+        if arxiv_id:
+            for candidate_u in (f'https://arxiv.org/abs/{arxiv_id}', f'https://huggingface.co/papers/{arxiv_id}'):
+                if candidate_u not in search_urls:
+                    search_urls.append(candidate_u)
+        for url in search_urls:
             norm = _norm_url(url)
             query = urllib.parse.urlencode(dict(
                 tags='story',
@@ -747,6 +809,7 @@ def research(now, history, state=None, retry_exclude=()):
     pool = source_pool.plan(cfg, now.date(), state or ROOT / 'state')
     rows, failures, growth = collect(cfg, now, history, extra_owners=pool.get('dynamic_owners', ()))
     weekly_star_pool = growth.pop('weekly_star_pool', [])
+    paper_candidates = growth.pop('paper_candidates', [])
     emerging = extract_emerging_sources(rows, growth, cfg)
     new_projects = {k: growth.pop(k, []) for k in cfg.get('github_search', {})}
     rookies = [k for k in new_projects if k.startswith(('新锐', '新秀'))]
@@ -761,6 +824,7 @@ def research(now, history, state=None, retry_exclude=()):
         reserve_start=(now.date() - timedelta(days=29)).isoformat(),
         retry_exclude=retry_exclude,
         new_projects=new_projects,
+        paper_candidates=paper_candidates,
         github_weekly_star_candidates=weekly_star_pool,
         emerging_sources=emerging,
         review_sources=pool['review'],
@@ -805,7 +869,11 @@ def research(now, history, state=None, retry_exclude=()):
             for hit in hits:
                 if isinstance(hit, dict) and hit.get('repo'):
                     repo_cache[hit['repo'].casefold()] = hit
-    enrich_errors = enrich_popularity(report.get('items', []), repo_cache=repo_cache) or []
+    paper_cache = {
+        p['id']: dict(upvotes=p.get('upvotes', -1), comments=p.get('comments', -1))
+        for p in paper_candidates if isinstance(p, dict) and p.get('id')
+    }
+    enrich_errors = enrich_popularity(report.get('items', []), repo_cache=repo_cache, paper_cache=paper_cache) or []
     report['observed_at'] = now.isoformat()
     report['source_pool'] = pool
     report['discoveries'] = source_pool.nominations(report.get('discoveries', []))

@@ -119,6 +119,7 @@
                   "Reddit",
                   "X",
                   "GitHub",
+                  "HF",
                   "论坛",
                   ""
                 ]
@@ -162,7 +163,7 @@
           "summary": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 85
+            "maxLength": 115
           },
           "section": {
             "type": "string",
