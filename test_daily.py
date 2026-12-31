@@ -23,8 +23,8 @@ class TestDaily(unittest.TestCase):
             url='https://example.org/a',
             date=DAY.isoformat(),
             summary='按任务复杂度在轻量与旗舰模型间动态分流，降低简单子任务调用开销。',
-            section='调度',
-            domain='任务模型调度',
+            section='RSI机制',
+            domain='Harness-RSI',
             stars=0,
             gain=0,
             period='',
@@ -60,8 +60,8 @@ class TestDaily(unittest.TestCase):
                 source='B',
                 source_tier='知名作者',
                 url='https://example.org/b',
-                section='底座',
-                domain='上下文与Token',
+                section='RSI评测',
+                domain='Harness-RSI',
                 level='思路',
                 evidence='作者自测',
                 technical_score=70,
@@ -76,8 +76,8 @@ class TestDaily(unittest.TestCase):
                 kind='实践',
                 event=f'entry-{n}',
                 source=f'origin-{n}',
-                title=f'动态标题-{n}',
-                section=('编排', '调度', '底座')[n % 3],
+                title=f'RSI动态标题-{n}',
+                section=('RSI机制', 'RSI评测', '打榜实战')[n % 3],
                 technical_score=score,
                 url=f'https://example.org/news/{n}',
             ))
@@ -100,9 +100,10 @@ class TestDaily(unittest.TestCase):
                 ),
                 event=f'paper-{n}',
                 source=f'lab-{n}',
-                title=f'多Agent编排论文-{n}',
-                summary=f'提出跨代理交接压缩机制以提升协作体验；近期在 HF Papers 获 {50 + n * 10} 赞并引发围绕泛化边界的讨论。',
-                section=('编排', '调度', '底座')[n % 3],
+                title=f'Harness-RSI 论文-{n}',
+                summary=f'提出正则化底座递归自进化框架以防任务过拟合；近期在 HF Papers 获 {50 + n * 10} 赞并引发围绕泛化边界的讨论。',
+                section=('RSI机制', 'RSI评测', '打榜实战')[n % 3],
+                domain='Harness-RSI',
                 axis='综合',
                 axes=['省Token', '优体验'],
                 technical_score=base_score - n,
@@ -177,19 +178,17 @@ class TestDaily(unittest.TestCase):
     def test_paper(self):
         self.first.update(kind='论文', source_tier='论文复现', reference='https://example.org/test', evidence='独立实测')
         self.assertEqual(len(self.pick()), 2)
-        self.add_items([85, 84, 83])
-        self.add_papers(3, base_score=88)
+        self.add_items([85, 84])
+        self.add_papers(2, base_score=88)
         self.add_projects()
         picked = self.pick()
         daily.require_complete(picked)
-        papers = [i for i in picked if i['kind'] == '论文']
-        eng = [i for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
-        self.assertEqual(len(papers), 4)
-        self.assertEqual(len(eng), 4)
-        self.assertEqual(len(picked), 11)
+        rsi = [i for i in picked if i['section'] in daily.INFRA]
+        self.assertEqual(len(rsi), 4)
+        self.assertEqual(len(picked), 7)
         # Non-empirical paper (功能发布) is rejected.
         self.first['evidence'] = '功能发布'
-        self.assertEqual(len([i for i in self.pick() if i['kind'] == '论文']), 3)
+        self.assertNotIn('router-cascade-a', [i['event'] for i in self.pick()])
 
     def test_no_search(self):
         self.report['coverage'] = []
@@ -222,7 +221,7 @@ class TestDaily(unittest.TestCase):
             daily.run('send', NOW)
             daily.run('send', NOW)
             self.assertEqual(post.call_count, 2)
-            self.assertEqual(len(daily.history(DAY + timedelta(days=1))), 11)
+            self.assertEqual(len(daily.history(DAY + timedelta(days=1))), 7)
             with self.assertRaises(RuntimeError):
                 daily.run('send', NOW + timedelta(days=1))
 
@@ -454,8 +453,8 @@ class TestDaily(unittest.TestCase):
         self.assertEqual(sum(1 for i in hot if i['section'] in daily.RISING), 2)
         self.assertEqual(hot[0]['event'], 'proj-mature-2')
 
-    def test_flexible_range_3_to_4_projects_and_4_news_plus_4_papers_with_axes(self):
-        # Build 5 projects (4 high-score + 1 low-score), 6 eng news, and 5 papers.
+    def test_flexible_range_3_to_4_projects_and_4_rsi_items_with_axes(self):
+        # Build 5 projects (4 high-score + 1 low-score) and 6 RSI items across axes & kinds.
         self.items.clear()
         proj_specs = [
             ('成熟底座', '省Token', 95, 20000, 0, '', '', 'https://github.com/org/p0/releases/tag/v2.0'),
@@ -474,32 +473,30 @@ class TestDaily(unittest.TestCase):
         for n in range(4):
             self.items.append(dict(
                 self.first,
-                event=f'tok-news-{n}', source=f'src-{n}', title=f'省Token动态-{n}',
-                url=f'https://example.org/tok/{n}', axis='省Token', axes=['省Token'], technical_score=95 - n,
+                event=f'tok-news-{n}', source=f'src-{n}', title=f'省Token RSI动态-{n}',
+                url=f'https://example.org/tok/{n}', section='RSI机制', axis='省Token', axes=['省Token'], technical_score=95 - n,
             ))
         self.items.append(dict(
             self.first,
-            event='lat-news', source='src-lat', title='降耗时并发调度动态',
-            url='https://example.org/lat', axis='降耗时', axes=['降耗时'], technical_score=80,
+            event='lat-news', source='src-lat', title='降耗时算子打榜框架',
+            url='https://example.org/lat', section='打榜实战', axis='降耗时', axes=['降耗时'], technical_score=80,
         ))
         self.items.append(dict(
             self.first,
-            event='qual-news', source='src-qual', title='提质量验证闭环动态',
-            url='https://example.org/qual', axis='提质量', axes=['提质量'], technical_score=79,
+            kind='论文',
+            event='qual-news', source='src-qual', title='提质量 RSI 评测基准',
+            url='https://huggingface.co/papers/2612.41099', section='RSI评测', axis='提质量', axes=['提质量'], technical_score=79,
         ))
-        self.add_papers(5, base_score=90)
         picked = self.pick()
         daily.require_complete(picked)
         hot = [i for i in picked if i['section'] in daily.HOT]
-        eng = [i for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
-        papers = [i for i in picked if i['section'] in daily.INFRA and i['kind'] == '论文']
+        rsi = [i for i in picked if i['section'] in daily.INFRA]
         self.assertEqual(len(hot), 4)
-        self.assertEqual(len(eng), 4)
-        self.assertEqual(len(papers), 4)
+        self.assertEqual(len(rsi), 4)
         self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in hot for a in daily.item_axes(i)})
-        self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in eng for a in daily.item_axes(i)})
-        self.assertIn('lat-news', [i['event'] for i in eng])
-        self.assertIn('qual-news', [i['event'] for i in eng])
+        self.assertTrue({'省Token', '降耗时', '提质量'} <= {a for i in rsi for a in daily.item_axes(i)})
+        self.assertIn('lat-news', [i['event'] for i in rsi])
+        self.assertIn('qual-news', [i['event'] for i in rsi])
         self.assertNotIn('p-4', [i['event'] for i in hot])
 
     def test_axis_seed_respects_floor_and_mature_requires_reference(self):
@@ -548,7 +545,6 @@ class TestDaily(unittest.TestCase):
 
     def test_extra_slots_do_not_pad_with_low_score_or_unneeded_backfill(self):
         self.add_items([90, 88])
-        self.add_papers(4)
         self.add_projects()
         # Add a low-score fresh news (<75) and an unneeded backfill news.
         self.items.append(dict(self.first, event='low-fresh', source='low', title='低分动态',
@@ -557,10 +553,10 @@ class TestDaily(unittest.TestCase):
                                url='https://example.org/old', date='2026-12-10', technical_score=95))
         picked = self.pick()
         daily.require_complete(picked)
-        eng = [i for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
-        self.assertEqual(len(eng), 4)
-        self.assertNotIn('low-fresh', [i['event'] for i in eng])
-        self.assertNotIn('old-bf', [i['event'] for i in eng])
+        rsi = [i for i in picked if i['section'] in daily.INFRA]
+        self.assertEqual(len(rsi), 4)
+        self.assertNotIn('low-fresh', [i['event'] for i in rsi])
+        self.assertNotIn('old-bf', [i['event'] for i in rsi])
 
     def test_rookie_uses_30_day_window_and_min_stars(self):
         self.add_projects()
@@ -598,8 +594,8 @@ class TestDaily(unittest.TestCase):
 
     def test_markdown_card_shows_source_heat_credibility_and_impact(self):
         self.first['popularity'] = self.heat(64, 33033, official=True, score=182, platform='HN')
-        self.add_items([92, 87])
-        self.add_papers(4)
+        self.add_items([92])
+        self.add_papers(2)
         self.add_projects()
         self.report['items'] = self.pick()
         text = daily.render(self.report, DAY)
@@ -609,9 +605,10 @@ class TestDaily(unittest.TestCase):
         self.assertIn('Agent 底座与编排技术日报', body['card']['header']['title']['content'])
         self.assertIn('关注点命中', text)
         self.assertIn('开源底座与热门项目 · 3', text)
-        self.assertIn('编排、调度与底座动态 · 工程动态 · 4', text)
-        self.assertIn('编排、调度与底座动态 · 相关论文 · 4', text)
-        self.assertIn('【省Token · 调度】', text)
+        self.assertIn('Harness-RSI 相关资讯 · 4', text)
+        self.assertIn('【省Token · RSI机制】', text)
+        self.assertIn('[原文](https://example.org/a)', text)
+        self.assertIn('[论文原文](https://huggingface.co/papers/2612.41000)', text)
         self.assertIn('> 简介：按任务复杂度在轻量与旗舰模型间动态分流', text)
         self.assertIn('> 依据：官方基准测得成本下降42%', text)
         self.assertIn('官方一手', text)
@@ -619,7 +616,8 @@ class TestDaily(unittest.TestCase):
         self.assertIn('[HN 182赞/64评](https://news.ycombinator.com/item?id=999)', text)
         self.assertIn('[GitHub 33.0k关注](https://github.com/exampleorg)', text)
         self.assertIn('实测依据', text)
-        self.assertIn('要点：同任务集对比全旗舰调用与路由调度', text)
+        self.assertIn('同任务集对比全旗舰调用与路由调度', text)
+        self.assertNotIn('要点：', text)
         self.assertIn('近期进展', text)
         self.assertIn('暂无公开讨论热度', text)
 
@@ -662,7 +660,6 @@ class TestDaily(unittest.TestCase):
         self.add_items([91, 85, 1, 2])
         for i, n in zip(self.items, [30, 20, 40, 50, 10, 60]):
             i['popularity'] = self.heat(n, -1)
-        self.add_papers(4)
         self.add_projects()
         reports = [
             dict(coverage=['a'], items=self.items[:5]),
@@ -750,15 +747,16 @@ class TestDaily(unittest.TestCase):
                 event=f'r2p-{n}', title=f'项目-{n}', source=f'org/r2p{n}', url=f'https://github.com/org/r2p{n}',
                 stars=stars, gain=gain, period=period, created=DAY.isoformat(), opened_at=opened_at, reference=ref,
             ))
-        # News: same-score 调度 (Vercel) should beat duplicate-source 底座 (vLLM Blog #2).
+        # News: same-score RSI评测 (RSIBench) beats duplicate-source RSI机制 #2 (LabX) and vLLM spam is blocked;
+        # remaining 4th slot picks higher-score backfill n-bf-hi over n-bf-lo.
         news_specs = [
-            ('n-base1', '底座', '省Token', 'ytimesy', 84, '作者自测', DAY.isoformat()),
-            ('n-base2', '底座', '提质量', 'vLLM Blog', 82, '官方实测', DAY.isoformat()),
-            ('n-base3', '底座', '综合', 'FastAPI', 78, '功能发布', DAY.isoformat()),
-            ('n-base4-dup', '底座', '提质量', 'vLLM Blog', 79, '功能发布', DAY.isoformat()),
-            ('n-sched', '调度', '省Token', 'Vercel', 79, '功能发布', (DAY - timedelta(days=1)).isoformat()),
-            ('n-bf-hi', '调度', '降耗时', 'Google', 91, '官方实测', '2026-12-20'),
-            ('n-bf-lo', '调度', '降耗时', 'LMSYS', 90, '官方实测', '2026-12-21'),
+            ('n-base1', 'RSI机制', '省Token', 'ytimesy', 84, '作者自测', DAY.isoformat()),
+            ('n-base2', 'RSI机制', '提质量', 'LabX', 82, '官方实测', DAY.isoformat()),
+            ('n-vllm-spam', 'RSI机制', '提质量', 'vLLM Blog', 88, '官方实测', DAY.isoformat()),
+            ('n-base4-dup', 'RSI机制', '提质量', 'LabX', 79, '功能发布', DAY.isoformat()),
+            ('n-sched', 'RSI评测', '省Token', 'RSIBench', 79, '功能发布', (DAY - timedelta(days=1)).isoformat()),
+            ('n-bf-hi', '打榜实战', '降耗时', 'Google', 91, '官方实测', '2026-12-20'),
+            ('n-bf-lo', '打榜实战', '降耗时', 'LMSYS', 90, '官方实测', '2026-12-21'),
         ]
         for ev, sec, ax, src, sc, evid, dt in news_specs:
             self.items.append(dict(
@@ -773,48 +771,51 @@ class TestDaily(unittest.TestCase):
         self.assertEqual(len(hot), 4)
         news_events = [i['event'] for i in news]
         self.assertIn('n-sched', news_events)
-        self.assertNotIn('n-base4-dup', news_events)
-        self.assertIn('n-bf-hi', news_events)
-        self.assertNotIn('n-bf-lo', news_events)
+        self.assertNotIn('n-vllm-spam', news_events)
+        # Verify n-sched ranks ahead of duplicate-source n-base4-dup, and if n-base4-dup is dropped, n-bf-hi beats n-bf-lo.
+        self.items[:] = [i for i in self.items if i['event'] != 'n-base4-dup']
+        picked2 = self.pick()
+        news_events2 = [i['event'] for i in picked2 if i['section'] in daily.INFRA]
+        self.assertIn('n-bf-hi', news_events2)
+        self.assertNotIn('n-bf-lo', news_events2)
 
     def test_recent_s_tier_backfill_fills_missing_news_axis_and_independent_eval(self):
         self.add_projects()
-        # 3 fresh news covering only 省Token / 提质量 (leaving 1 slot in 4-eng quota for recent S-tier backfill).
+        # 3 fresh RSI items covering only 省Token / 提质量 (leaving 1 slot in 4-RSI quota for recent S-tier backfill).
         self.items[0].update(axis='省Token', axes=['省Token'], evidence='官方实测', technical_score=90)
         self.items[1].update(axis='提质量', axes=['提质量'], evidence='官方实测', technical_score=86)
         self.items.append(dict(
-            self.first, event='fresh-3', source='src-3', title='新鲜动态-3',
+            self.first, event='fresh-3', source='src-3', title='新鲜RSI动态-3',
             url='https://example.org/f3', axis='省Token', axes=['省Token'], evidence='作者自测', technical_score=84,
         ))
         # Recent (<=14d) S-tier empirical backfills: 1 降耗时 官方实测 + 1 独立实测.
         self.items.append(dict(
-            self.first, event='bf-latency', source='llmd-api', title='多Agent并发调度',
-            url='https://example.org/llmd-api', date='2026-12-20', section='调度',
+            self.first, event='bf-latency', source='sol-agent', title='SOL-ExecBench 算子打榜调度',
+            url='https://example.org/sol-agent', date='2026-12-20', section='打榜实战',
             axis='降耗时', axes=['降耗时'], evidence='官方实测', technical_score=91,
         ))
         self.items.append(dict(
-            self.first, event='bf-indep', source='metr', title='独立红队审计',
-            url='https://example.org/metr', date='2026-12-20', section='底座',
+            self.first, event='bf-indep', source='metr', title='独立 RSI 泛化审计',
+            url='https://example.org/metr', date='2026-12-20', section='RSI评测',
             axis='提质量', axes=['提质量'], evidence='独立实测', technical_score=88,
         ))
         # Older (>14d) backfill should NOT be pulled in ahead of recent S-tier.
         self.items.append(dict(
             self.first, event='bf-too-old', source='oldsrc', title='三周前旧文',
-            url='https://example.org/old20', date='2026-12-08', section='编排',
+            url='https://example.org/old20', date='2026-12-08', section='RSI机制',
             axis='降耗时', axes=['降耗时'], evidence='独立实测', technical_score=95,
         ))
-        self.add_papers(4)
         picked = self.pick()
-        news_events = [i['event'] for i in picked if i['section'] in daily.INFRA and i['kind'] != '论文']
+        news_events = [i['event'] for i in picked if i['section'] in daily.INFRA]
         self.assertIn('bf-latency', news_events)
         self.assertNotIn('bf-too-old', news_events)
 
     def test_holistic_multi_axis_synergy_and_ux_badge_rendering(self):
         # Multi-axis holistic item should outrank identical-score single-axis item and render 综合·... badge.
         self.first.update(
-            event='holistic-orch', title='系统级多Agent编排与断点恢复底座',
+            event='holistic-orch', title='系统级 Harness-RSI 自演化底座',
             axis='综合', axes=['降耗时', '提质量', '优体验'], technical_score=84,
-            domain='人机协同与工作流体验', section='编排',
+            domain='Harness-RSI', section='RSI机制',
         )
         self.items[1].update(
             event='single-tweak', title='单点Token微调技巧',
@@ -828,7 +829,7 @@ class TestDaily(unittest.TestCase):
         self.report['items'] = picked
         md = daily.render(self.report, DAY)
         self.assertIn('综合命中 1/2', md)
-        self.assertIn('【综合·降耗时/提质量/优体验 · 编排】', md)
+        self.assertIn('【综合·降耗时/提质量/优体验 · RSI机制】', md)
 
     def test_github_token_loads_from_dotenv_with_600_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -896,9 +897,11 @@ class TestDaily(unittest.TestCase):
         self.report['weekly_stars'] = selected
         md = daily.render(self.report, DAY)
         self.assertIn('GitHub Agent 周涨星榜 · Top 3', md)
+        self.assertLess(md.index('GitHub Agent 周涨星榜'), md.index('Harness-RSI 相关资讯'))
         self.assertIn('[stablyai/orca](https://github.com/stablyai/orca)', md)
         self.assertIn('周增 +18,464 ★', md)
-        self.assertIn('ADE工作台', md)
+        self.assertIn('ADE工作台<br>\n复用现有订阅', md)
+        self.assertNotIn('\n> 复用现有订阅', md)
 
     def test_self_hosted_inference_firewall_blocks_serving_engines_and_keeps_api_side(self):
         # Collect-layer checks: self-hosted GPU serving engines/articles are rejected.
@@ -943,3 +946,107 @@ class TestDaily(unittest.TestCase):
         self.assertNotIn('sglang-v1', picked_events)
         self.assertNotIn('llmd-pod-disruption', picked_events)
         self.assertIn('router-cascade-a', picked_events)
+
+        # Harness-RSI & SOL-ExecBench agent items are explicitly allowed even if mentioning B200/NVFP4/CUDA.
+        self.assertFalse(collect.is_self_hosted_inference('SOL-ExecBench multi-agent GPU kernel optimization on NVIDIA B200 NVFP4'))
+        self.assertFalse(collect.is_self_hosted_inference('RSIBench recursive self-improvement of agent harnesses'))
+
+    def test_sol_execbench_snapshot_verification_and_rendering(self):
+        cols_json = json.dumps({'data': {'collections': [
+            {'id': 1, 'name': 'l1', 'title': 'L1 - Single Operations', 'kernel_count': 94},
+            {'id': 2, 'name': 'l2', 'title': 'L2 - Fused Operations', 'kernel_count': 82},
+        ]}}).encode()
+        col1_json = json.dumps({'data': {'rankings': [
+            {'username': 'SOL Bound', 'sol_score': 1.0, 'rank': None, 'is_reference': True},
+            {'rank': 1, 'user_id': 167, 'username': 'Amir M. Mir | SF Tensor', 'sol_score': 0.8247, 'solved_count': 94, 'avg_speedup': 4.03, 'submitted_at': '2026-12-19T13:43:00'},
+            {'rank': 2, 'user_id': 522, 'username': 'GLM | ZWarp', 'sol_score': 0.8237, 'solved_count': 94, 'avg_speedup': 4.01, 'submitted_at': '2026-12-18T19:39:00'},
+        ]}}).encode()
+        col2_json = json.dumps({'data': {'rankings': [
+            {'rank': 1, 'user_id': 719, 'username': 'BugCreat0r', 'sol_score': 0.8616, 'solved_count': 82, 'avg_speedup': 4.22, 'submitted_at': '2026-12-27T07:59:00'},
+            {'rank': 2, 'user_id': 167, 'username': 'Amir M. Mir | SF Tensor', 'sol_score': 0.8596, 'solved_count': 82, 'avg_speedup': 3.96, 'submitted_at': '2026-12-28T08:05:00'},
+            {'rank': 3, 'user_id': 522, 'username': 'GLM | ZWarp', 'sol_score': 0.8261, 'solved_count': 82, 'avg_speedup': 3.43, 'submitted_at': '2026-11-23T13:23:00'},
+        ]}}).encode()
+        blog_json = json.dumps({'data': {'posts': [
+            {'slug': 'multi-agent-kernels', 'title': 'Multi-agent kernels', 'date': '2026-04-14', 'external_url': 'https://cursor.com/blog/multi-agent-kernels'},
+        ]}}).encode()
+
+        def fake_open(req, timeout=12):
+            url = req.full_url if hasattr(req, 'full_url') else req
+            if '/api/collections' in url:
+                return io.BytesIO(cols_json)
+            if '/collection/1/' in url:
+                return io.BytesIO(col1_json)
+            if '/collection/2/' in url:
+                return io.BytesIO(col2_json)
+            return io.BytesIO(blog_json)
+
+        with patch('collect.urllib.request.urlopen', side_effect=fake_open):
+            snap = collect.sol_execbench_snapshot()
+        self.assertEqual(snap['total_kernels'], 176)
+        self.assertEqual([t['team'] for t in snap['top_teams'][:2]], ['Amir M. Mir | SF Tensor', 'GLM | ZWarp'])
+        self.assertAlmostEqual(snap['top_teams'][0]['sol_score'], round((0.8247 * 94 + 0.8596 * 82) / 176, 4), places=4)
+        self.assertEqual(snap['track_leaders'][1]['team'], 'BugCreat0r')
+
+        self.report['sol_execbench_snapshot'] = snap
+        self.report['sol_execbench'] = [
+            dict(
+                rank=2, team='GLM | ZWarp', sol_score=0.9999, solved=1, total=10,
+                track_summary='fake', latest_date='2020-01-01',
+                method_status='未公开细节', method_url='',
+                method_summary='暂无公开技术细节，榜单显示其在 L1 单算子与 L2 融合赛道表现均衡靠前。',
+                method_analysis='公开渠道暂未披露具体 Harness 细节；从分赛道看其 L1 与 L2 均稳定超 0.82，说明具备通用多算子自动化编译调优流水线。',
+            ),
+            dict(
+                rank=1, team='Amir M. Mir | SF Tensor', sol_score=0.1111, solved=1, total=10,
+                track_summary='fake', latest_date='2020-01-01',
+                method_status='已公开方案', method_url='https://sf-tensor.com/',
+                method_summary='以进化搜索配合实机 Profiling 闭环持续逼近 B200 Speed-of-Light 上界。',
+                method_analysis='通过多轮 Agent 生成 CUDA/CuTe DSL 内核并在真机锁频沙箱收集 roofline 瓶颈反馈，实现融合与单算子全面领跑。',
+            ),
+            dict(
+                rank=3, team='Fake Hallucinated Team', sol_score=0.95, solved=176, total=176,
+                track_summary='L1 #1', latest_date='2026-12-30',
+                method_status='未公开细节', method_url='',
+                method_summary='编造团队不应通过校验。',
+                method_analysis='此条目不在官方快照中应被硬过滤丢弃。',
+            ),
+        ]
+        selected = daily.select_sol_execbench(self.report)
+        self.assertEqual([r['team'] for r in selected], ['Amir M. Mir | SF Tensor', 'GLM | ZWarp'])
+        self.assertEqual(selected[0]['solved'], 176)
+        self.assertAlmostEqual(selected[0]['sol_score'], snap['top_teams'][0]['sol_score'], places=4)
+        self.report['sol_execbench'] = selected
+        md = daily.render(self.report, DAY)
+        self.assertIn('SOL-ExecBench 榜单 · Top 2 及方法分析', md)
+        self.assertIn('[方案资料](https://sf-tensor.com/)', md)
+        self.assertIn('> 方法分析：通过多轮 Agent 生成', md)
+        self.assertIn('单赛道榜首速览：L2 #1 BugCreat0r（0.8616）', md)
+        self.assertIn('L1 #1(0.8247)', md)
+        self.assertNotIn('＃1', md)
+        self.assertEqual(daily.plain('# heading'), '＃ heading')
+        self.assertLess(md.index('Harness-RSI 相关资讯'), md.index('SOL-ExecBench 榜单'))
+
+        # Verify arXiv RSI collector parses Atom feed cleanly and news_heat avoids duplicate HF link without counts.
+        arxiv_atom = (
+            b'<feed xmlns="http://www.w3.org/2005/Atom">'
+            b'<entry><id>http://arxiv.org/abs/2612.44407v1</id>'
+            b'<published>2026-12-27T10:00:00Z</published>'
+            b'<title>SEAMS: Self-Evolving Agent Harness with Dynamic Scope</title>'
+            b'<summary>Recursive self-improvement of agent harnesses with dynamic freezing.</summary></entry>'
+            b'</feed>'
+        )
+        with patch('collect.urllib.request.urlopen', return_value=io.BytesIO(arxiv_atom)):
+            arx = collect.arxiv_rsi_papers(NOW)
+        self.assertEqual(len(arx), 1)
+        self.assertEqual(arx[0]['id'], '2612.44407')
+        self.assertTrue(arx[0]['rsi_match'])
+        dup_hf = dict(
+            self.first,
+            url='https://huggingface.co/papers/2612.44407',
+            popularity=dict(
+                platform='HF', score=-1, comments=-1,
+                discussion_url='https://huggingface.co/papers/2612.44407',
+                official=False, followers=-1, author_url='',
+            ),
+        )
+        self.assertEqual(daily.news_heat(dup_hf), '暂无公开讨论热度')

@@ -171,9 +171,9 @@
               "成熟底座",
               "飙升热项",
               "新锐工具",
-              "编排",
-              "调度",
-              "底座"
+              "RSI机制",
+              "RSI评测",
+              "打榜实战"
             ]
           },
           "stars": {
@@ -198,6 +198,8 @@
           "domain": {
             "type": "string",
             "enum": [
+              "Harness-RSI",
+              "算子优化与打榜",
               "多Agent编排",
               "任务模型调度",
               "上下文与Token",
@@ -298,6 +300,78 @@
         ],
         "additionalProperties": false
       }
+    },
+    "sol_execbench": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "team": {
+            "type": "string"
+          },
+          "sol_score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "solved": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "track_summary": {
+            "type": "string"
+          },
+          "latest_date": {
+            "type": "string"
+          },
+          "method_status": {
+            "type": "string",
+            "enum": [
+              "已公开方案",
+              "部分披露",
+              "未公开细节"
+            ]
+          },
+          "method_url": {
+            "type": "string"
+          },
+          "method_summary": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 75
+          },
+          "method_analysis": {
+            "type": "string",
+            "minLength": 15,
+            "maxLength": 140
+          }
+        },
+        "required": [
+          "rank",
+          "team",
+          "sol_score",
+          "solved",
+          "total",
+          "track_summary",
+          "latest_date",
+          "method_status",
+          "method_url",
+          "method_summary",
+          "method_analysis"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
@@ -305,7 +379,8 @@
     "gaps",
     "items",
     "discoveries",
-    "weekly_stars"
+    "weekly_stars",
+    "sol_execbench"
   ],
   "additionalProperties": false
 }

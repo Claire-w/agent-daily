@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -27,10 +28,12 @@ HOOK = r'https://open\.feishu\.cn/open-apis/bot/v2/hook/[a-zA-Z0-9_-]{16,100}'
 DEDUP_DAYS = 7
 WEEKLY_STARS_MAX = 5
 WEEKLY_STAR_TAGS = {'ADE工作台', '多Agent编排', '路由与网关', '上下文与记忆', '工具与沙箱', '评测与可观测'}
+SOL_EXECBENCH_MAX = 5
+SOL_METHOD_STATUSES = {'已公开方案', '部分披露', '未公开细节'}
+SOL_LEADERBOARD_URL = 'https://research.nvidia.com/benchmarks/sol-execbench/leaderboard'
 PROJECTS_MIN, PROJECTS_MAX = 3, 4
-ENG_NEWS_MIN, ENG_NEWS_MAX = 4, 4
-PAPERS_MIN, PAPERS_MAX = 4, 4
-NEWS_MIN, NEWS_MAX = ENG_NEWS_MIN + PAPERS_MIN, ENG_NEWS_MAX + PAPERS_MAX
+RSI_NEWS_MIN, RSI_NEWS_MAX = 4, 4
+NEWS_MIN, NEWS_MAX = RSI_NEWS_MIN, RSI_NEWS_MAX
 EXTRA_SCORE_FLOOR = 80
 AXIS_SEED_FLOOR = 76
 CODING_PROJ_MAX = 2
@@ -60,7 +63,8 @@ PROJECT_EVIDENCE_BONUS = {
 }
 HOT = {'成熟底座', '飙升热项', '新锐工具'}
 RISING = {'飙升热项', '新锐工具'}
-INFRA = {'编排', '调度', '底座'}
+RSI_SECTIONS = ('RSI机制', 'RSI评测', '打榜实战')
+INFRA = set(RSI_SECTIONS)
 PLATFORMS = {'HN', 'Reddit', 'X', 'GitHub', 'HF', '论坛'}
 CREDIBILITY = {
     '独立实测': '★★★ 独立实测',
@@ -499,8 +503,8 @@ def _pick_group(pool, used_keys, covered_axes, day, min_count, max_count, coding
             )
             add(best_seed)
 
-    # 2. Seed uncovered sections (编排 / 调度 / 底座) among qualified fresh items.
-    for section in ('编排', '调度', '底座'):
+    # 2. Seed uncovered RSI facets (RSI机制 / RSI评测 / 打榜实战) among qualified fresh items.
+    for section in RSI_SECTIONS:
         if len(picked) >= max_count:
             break
         if any(i['section'] == section for i in picked):
@@ -513,9 +517,11 @@ def _pick_group(pool, used_keys, covered_axes, day, min_count, max_count, coding
             and can_add(i)
         ]
         if eligible:
+            covered_kinds = {i.get('kind') for i in picked}
             best_sec = min(
                 eligible,
                 key=lambda i: (
+                    0 if i.get('kind') not in covered_kinds else 1,
                     0 if len(item_axes(i)) >= 2 else 1,
                     0 if sources[i['source'].casefold()] == 0 else 1,
                     news_priority(i),
@@ -590,20 +596,80 @@ def _pick_group(pool, used_keys, covered_axes, day, min_count, max_count, coding
 
 
 def _pick_articles(news, used_keys, covered_axes, day, coding_budget=CODING_NEWS_MAX):
-    """Select balanced Section 2: 4 engineering dynamics + 4 high-value papers."""
-    eng_pool = [i for i in news if i['kind'] != '论文']
-    paper_pool = [i for i in news if i['kind'] == '论文']
-    eng, used_after_eng, coding_used = _pick_group(
-        eng_pool, used_keys, covered_axes, day, ENG_NEWS_MIN, ENG_NEWS_MAX, coding_budget,
+    """Select 4 balanced Harness-RSI / SOL-ExecBench articles (mixing papers & engineering write-ups)."""
+    picked, _, _ = _pick_group(
+        news, used_keys, covered_axes, day, RSI_NEWS_MIN, RSI_NEWS_MAX, coding_budget,
         allow_s_tier_backfill=True,
     )
-    remaining_coding = max(0, coding_budget - coding_used)
-    axes_so_far = set(covered_axes) | {a for i in eng for a in item_axes(i)}
-    papers, _, _ = _pick_group(
-        paper_pool, used_after_eng, axes_so_far, day, PAPERS_MIN, PAPERS_MAX, remaining_coding,
-        allow_s_tier_backfill=False,
-    )
-    return eng, papers
+    return picked
+
+
+def select_sol_execbench(report):
+    """Validate and lock top-5 SOL-ExecBench leaderboard teams and scores against live official snapshot."""
+    raw_list = report.get('sol_execbench')
+    if not isinstance(raw_list, list):
+        return []
+    snap = report.get('sol_execbench_snapshot') or {}
+    snap_top = {}
+    for entry in (snap.get('top_teams') or [])[:SOL_EXECBENCH_MAX]:
+        if isinstance(entry, dict) and entry.get('team') and type(entry.get('rank')) is int:
+            snap_top[entry['team'].casefold()] = entry
+    picked, seen = [], set()
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        team = clean(item.get('team', ''), 80)
+        if not team:
+            continue
+        norm = team.casefold()
+        if norm in seen:
+            continue
+        status = item.get('method_status', '')
+        summary = clean(item.get('method_summary', ''), 76)
+        analysis = clean(item.get('method_analysis', ''), 142)
+        if status not in SOL_METHOD_STATUSES or not summary or len(summary) > 75 or not analysis or len(analysis) > 140:
+            continue
+        method_url = link(item.get('method_url', ''))
+        if snap_top:
+            ref = snap_top.get(norm)
+            if not ref:
+                continue
+            rk = ref['rank']
+            team = clean(ref['team'], 80) or team
+            sol_score = round(float(ref['sol_score']), 4)
+            solved = int(ref['solved'])
+            total = int(ref['total'])
+            track_summary = clean(ref.get('track_summary', ''), 140)
+            latest_date = clean(ref.get('latest_date', ''), 16)
+        else:
+            rk = item.get('rank')
+            sol_score = item.get('sol_score')
+            solved = item.get('solved')
+            total = item.get('total')
+            track_summary = clean(item.get('track_summary', ''), 140)
+            latest_date = clean(item.get('latest_date', ''), 16)
+            if (type(rk) is not int or not 1 <= rk <= SOL_EXECBENCH_MAX
+                    or not isinstance(sol_score, (int, float)) or not 0 <= sol_score <= 1
+                    or type(solved) is not int or type(total) is not int or not 0 <= solved <= total or total < 1
+                    or not track_summary):
+                continue
+            sol_score = round(float(sol_score), 4)
+        seen.add(norm)
+        picked.append(dict(
+            rank=rk,
+            team=team,
+            sol_score=sol_score,
+            solved=solved,
+            total=total,
+            track_summary=track_summary,
+            latest_date=latest_date,
+            method_status=status,
+            method_url=method_url,
+            method_summary=summary,
+            method_analysis=analysis,
+        ))
+    picked.sort(key=lambda x: (x['rank'], -x['sol_score'], x['team'].casefold()))
+    return picked[:SOL_EXECBENCH_MAX]
 
 
 def select_weekly_stars(report):
@@ -715,19 +781,14 @@ def select(report, day, history, *, retained=None):
                 proj_coding = sum(1 for i in group if i.get('domain') == 'Coding Agent')
                 group_axes = {a for i in group for a in item_axes(i)}
                 news_coding_budget = min(CODING_NEWS_MAX, max(0, CODING_TOTAL_MAX - proj_coding))
-                eng_articles, paper_articles = _pick_articles(news, used, group_axes, day, coding_budget=news_coding_budget)
-                articles = sorted(eng_articles, key=rank) + sorted(paper_articles, key=rank)
+                rsi_articles = _pick_articles(news, used, group_axes, day, coding_budget=news_coding_budget)
+                articles = sorted(rsi_articles, key=rank)
                 choice = sorted(group, key=rank) + articles
                 complete = (
                     PROJECTS_MIN <= count <= PROJECTS_MAX
-                    and ENG_NEWS_MIN <= len(eng_articles) <= ENG_NEWS_MAX
-                    and PAPERS_MIN <= len(paper_articles) <= PAPERS_MAX
+                    and RSI_NEWS_MIN <= len(rsi_articles) <= RSI_NEWS_MAX
                 )
-                min_filled = (
-                    min(count, PROJECTS_MIN)
-                    + min(len(eng_articles), ENG_NEWS_MIN)
-                    + min(len(paper_articles), PAPERS_MIN)
-                )
+                min_filled = min(count, PROJECTS_MIN) + min(len(rsi_articles), RSI_NEWS_MIN)
                 article_axes = {a for i in articles for a in item_axes(i)}
                 total_axes = len((group_axes | article_axes) & set(CORE_AXES))
                 section_axes = len(group_axes & set(CORE_AXES)) + len(article_axes & set(CORE_AXES))
@@ -773,17 +834,14 @@ def select(report, day, history, *, retained=None):
 
 def require_complete(items):
     hot = [i for i in items if i.get('section') in HOT]
-    eng = [i for i in items if i.get('section') in INFRA and i.get('kind') != '论文']
-    papers = [i for i in items if i.get('section') in INFRA and i.get('kind') == '论文']
+    rsi = [i for i in items if i.get('section') in INFRA]
     if (not (PROJECTS_MIN <= len(hot) <= PROJECTS_MAX)
-            or not (ENG_NEWS_MIN <= len(eng) <= ENG_NEWS_MAX)
-            or not (PAPERS_MIN <= len(papers) <= PAPERS_MAX)):
+            or not (RSI_NEWS_MIN <= len(rsi) <= RSI_NEWS_MAX)):
         raise RuntimeError(
             f"开源项目 {len(hot)}/{PROJECTS_MIN}-{PROJECTS_MAX}，"
-            f"工程动态 {len(eng)}/{ENG_NEWS_MIN}-{ENG_NEWS_MAX}，"
-            f"相关论文 {len(papers)}/{PAPERS_MIN}-{PAPERS_MAX}，停止发布"
+            f"RSI 资讯 {len(rsi)}/{RSI_NEWS_MIN}-{RSI_NEWS_MAX}，停止发布"
         )
-    if items != sorted(hot, key=rank) + sorted(eng, key=rank) + sorted(papers, key=rank):
+    if items != sorted(hot, key=rank) + sorted(rsi, key=rank):
         raise RuntimeError("日报未按栏目和重要性排序，停止发布")
     used = set()
     for item in items:
@@ -814,10 +872,11 @@ def credibility(evidence):
 
 def plain(value):
     # Keep formatting, links and mentions under the renderer's control.
-    return ' '.join(value.split()).translate(str.maketrans({
+    text = ' '.join(value.split()).translate(str.maketrans({
         '<': '＜', '>': '＞', '[': '［', ']': '］', '*': '＊', '`': '｀',
-        '\\': '＼', '|': '｜', '~': '～', '@': '＠', '#': '＃',
+        '\\': '＼', '|': '｜', '~': '～', '@': '＠',
     }))
+    return ('＃' + text[1:]) if text.startswith('#') else text
 
 
 def markdown_link(label, url):
@@ -839,8 +898,9 @@ def news_heat(i):
             metrics.append(f"{fmt_num(heat['score'])}赞")
         if type(heat.get('comments')) is int and heat['comments'] >= 0:
             metrics.append(f"{fmt_num(heat['comments'])}评")
-        label = f"{platform} {'/'.join(metrics)}" if metrics else f"{platform} 讨论"
-        parts.append(markdown_link(label, disc_url))
+        if metrics or link(disc_url) != link(i.get('url', '')):
+            label = f"{platform} {'/'.join(metrics)}" if metrics else f"{platform} 讨论"
+            parts.append(markdown_link(label, disc_url))
     author_url = heat.get('author_url', '')
     followers = heat.get('followers', -1)
     if author_url and type(followers) is int and followers >= 0:
@@ -856,20 +916,33 @@ def render(report, day):
     title = ' · '.join(filter(None, ('Agent 底座与编排技术日报', edition, str(day))))
     blocks = ['# ' + title]
     hot = [i for i in items if i['section'] in HOT]
-    eng_news = [i for i in items if i['section'] in INFRA and i.get('kind') != '论文']
-    papers = [i for i in items if i['section'] in INFRA and i.get('kind') == '论文']
+    rsi_news = [i for i in items if i['section'] in INFRA]
+    sol_top = report.get('sol_execbench') or []
     if items:
         axis_counts = Counter(a for i in items for a in item_axes(i))
         multi_hit = sum(1 for i in items if len(item_axes(i)) >= 2)
         axis_parts = [f"{a} {axis_counts[a]}" for a in CORE_AXES]
         empirical = sum(1 for i in items if i.get('evidence') in EMPIRICAL_EVIDENCE)
+        sol_part = f" · SOL榜单 Top {len(sol_top)}" if sol_top else ''
         blocks.append(
-            f"**关注点命中**：综合命中 {multi_hit}/{len(items)}（{' · '.join(axis_parts)}｜项目 {len(hot)} · 动态 {len(eng_news)} · 论文 {len(papers)} · 实测依据 {empirical}/{len(items)}）"
+            f"**关注点命中**：综合命中 {multi_hit}/{len(items)}（{' · '.join(axis_parts)}｜项目 {len(hot)} · RSI资讯 {len(rsi_news)}{sol_part} · 实测依据 {empirical}/{len(items)}）"
         )
+    weekly = report.get('weekly_stars') or []
+    if weekly:
+        blocks.append(f'**GitHub Agent 周涨星榜 · Top {len(weekly)}**')
+        rows = []
+        for idx, w in enumerate(weekly, 1):
+            rate = 100 * w['gain'] / (w['stars'] - w['gain']) if w['stars'] > w['gain'] else 0.0
+            repo_link = markdown_link(w['repo'], w['url'])
+            gain_text = f"周增 +{w['gain']:,} ★（+{rate:.1f}%，总 {fmt_num(w['stars'])} ★）"
+            gain_link = markdown_link(gain_text, w.get('source_url') or 'https://github.com/trending?since=weekly')
+            rows.append(
+                f"**{idx}. {repo_link}** · {gain_link} · {plain(w['tag'])}<br>\n{plain(w['pitch'])}"
+            )
+        blocks.extend(rows)
     sections_spec = [
         (hot, '开源底座与热门项目'),
-        (eng_news, '编排、调度与底座动态 · 工程动态'),
-        (papers, '编排、调度与底座动态 · 相关论文'),
+        (rsi_news, 'Harness-RSI 相关资讯'),
     ]
     for group, heading in sections_spec:
         if group:
@@ -889,43 +962,66 @@ def render(report, day):
             else:
                 axis_label = plain(i['axis'])
             badge = f"【{axis_label} · {plain(i['section'])}】"
-            source = markdown_link(i['source'], i['url'])
             cred = credibility(i['evidence'])
             tag = ' · 近期补选' if i.get('backfill') else ''
             if i['section'] in HOT:
+                source = markdown_link(i['source'], i['url'])
                 sig = signal(i)
                 if i['section'] in RISING and i.get('reference'):
                     sig = markdown_link(sig, i['reference'])
                 elif i['section'] == '成熟底座' and i.get('reference'):
                     source += ' · ' + markdown_link('近期进展', i['reference'])
                 meta = f"{source} · {sig} · {plain(i['domain'])} · {cred} · {i['date'][5:]}{tag}"
+                title_text = plain(i['title'])
             else:
                 tier = plain(i.get('source_tier', '技术社区'))
+                orig_label = '论文原文' if i.get('kind') == '论文' else '原文'
+                source = f"{plain(i['source'])} · {markdown_link(orig_label, i['url'])}"
                 if i.get('reference'):
                     source += ' · ' + markdown_link('佐证', i['reference'])
                 heat = news_heat(i)
                 meta = f"{tier} · {source} · {cred} · {heat} · {i['date'][5:]}{tag}"
-            lines = [f"**{idx}. {badge}{plain(i['title'])}**"]
+                title_text = markdown_link(i['title'], i['url'])
+            lines = [f"**{idx}. {badge}{title_text}**"]
             if takeaway:
-                lines.append(f"要点：{plain(takeaway)}")
+                lines.append(plain(takeaway))
             lines.append(meta)
             quote_lines = [f"> 简介：{plain(summary)}"]
             if impact:
                 quote_lines.append(f"> 依据：{plain(impact)}")
             blocks.append('<br>\n'.join(lines) + '\n' + '<br>\n'.join(quote_lines))
-    weekly = report.get('weekly_stars') or []
-    if weekly:
-        blocks.append(f'**GitHub Agent 周涨星榜 · Top {len(weekly)}**')
-        rows = []
-        for idx, w in enumerate(weekly, 1):
-            rate = 100 * w['gain'] / (w['stars'] - w['gain']) if w['stars'] > w['gain'] else 0.0
-            repo_link = markdown_link(w['repo'], w['url'])
-            gain_text = f"周增 +{w['gain']:,} ★（+{rate:.1f}%，总 {fmt_num(w['stars'])} ★）"
-            gain_link = markdown_link(gain_text, w.get('source_url') or 'https://github.com/trending?since=weekly')
-            rows.append(
-                f"**{idx}. {repo_link}** · {gain_link} · {plain(w['tag'])}\n> {plain(w['pitch'])}"
+    if sol_top:
+        snap = report.get('sol_execbench_snapshot') or {}
+        board_url = link(snap.get('url', '')) or SOL_LEADERBOARD_URL
+        gpu = plain(str(snap.get('gpu') or 'B200'))
+        stack = plain(str(snap.get('stack_version') or 'v1.1'))
+        total_k = snap.get('total_kernels') or sol_top[0].get('total', 235)
+        blocks.append(
+            f"**SOL-ExecBench 榜单 · Top {len(sol_top)} 及方法分析**<br>\n"
+            f"{markdown_link('NVIDIA 官方榜单', board_url)}（{gpu} · {stack} · {total_k} 题四赛道加权 SOL Score）"
+        )
+        top_names = set()
+        for row in sol_top:
+            top_names.add(row['team'].casefold())
+            header = f"**{row['rank']}. {plain(row['team'])} · SOL {row['sol_score']:.4f}（{row['solved']}/{row['total']}）**"
+            meta_parts = [plain(row['track_summary']), plain(row['method_status'])]
+            if row.get('method_url'):
+                meta_parts.append(markdown_link('方案资料', row['method_url']))
+            else:
+                meta_parts.append(markdown_link('官方榜单', board_url))
+            if row.get('latest_date'):
+                meta_parts.append(plain(row['latest_date'][5:] if len(row['latest_date']) == 10 else row['latest_date']))
+            blocks.append(
+                '<br>\n'.join([header, plain(row['method_summary']), ' · '.join(meta_parts)])
+                + f"\n> 方法分析：{plain(row['method_analysis'])}"
             )
-        blocks.extend(rows)
+        extra_leaders = [
+            f"{plain(tl['track'])} #1 {plain(tl['team'])}（{tl['sol_score']:.4f}）"
+            for tl in (snap.get('track_leaders') or [])
+            if isinstance(tl, dict) and tl.get('team') and tl['team'].casefold() not in top_names
+        ]
+        if extra_leaders:
+            blocks.append('单赛道榜首速览：' + ' · '.join(extra_leaders))
     return '\n\n'.join(blocks)
 
 
@@ -955,18 +1051,68 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def post(message):
-    cfg = config()
+SEND_RETRY_DELAYS = (30, 60, 180)
+RETRYABLE_CODES = {'19006', '11232', '429'}
+
+
+class RetryableSendError(RuntimeError):
+    """The server explicitly rejected the message or no connection was made."""
+
+
+def rejection_detail(result, cfg):
+    detail = str(result.get('msg') or result.get('StatusMessage') or '')
+    for value in (cfg['FEISHU_WEBHOOK'], cfg['FEISHU_WEBHOOK'].rsplit('/', 1)[-1], cfg.get('FEISHU_SECRET')):
+        if value:
+            detail = detail.replace(value, '[已隐藏]')
+    detail = re.sub(r'https?://\S+|[a-zA-Z0-9_+/=-]{24,}', '[已隐藏]', detail, flags=re.I)
+    return ' '.join(detail.split())[:300]
+
+
+def post_once(message, cfg):
+    # Rebuild the timestamp and signature for each attempt.
     raw = payload(message, cfg.get('FEISHU_SECRET'))
     req = urllib.request.Request(cfg['FEISHU_WEBHOOK'], data=raw, headers={'Content-Type': 'application/json'})
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as res:
+            log_id = getattr(res, 'headers', {}).get('X-Tt-Logid', '')
             result = json.load(res)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 429:
+            raise RetryableSendError('飞书限流 HTTP 429') from None
+        raise RuntimeError(f'飞书返回 HTTP {exc.code}，未确认送达，请先核对群消息') from None
     except Exception as exc:
-        raise RuntimeError('飞书请求结果不明，先查群消息再决定是否重试：' + type(exc).__name__) from None
-    code = result.get('code', result.get('StatusCode'))
-    if str(code) != '0':
-        raise RuntimeError('飞书拒绝，错误码 ' + (str(code) if str(code).isdigit() else '未知'))
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(cause, (socket.gaierror, ConnectionRefusedError)):
+            raise RetryableSendError('飞书连接未建立 ' + type(cause).__name__) from None
+        raise RuntimeError('飞书请求结果不明，先查群消息再决定是否重试：' + type(cause).__name__) from None
+    if not isinstance(result, dict):
+        raise RuntimeError('飞书响应格式异常，未确认送达，请先核对群消息')
+    code = str(result.get('code', result.get('StatusCode')))
+    if code == '0':
+        return
+    if not re.fullmatch(r'-?\d{1,12}', code):
+        raise RuntimeError('飞书响应缺少有效状态码，未确认送达，请先核对群消息')
+    error = RetryableSendError if code in RETRYABLE_CODES else RuntimeError
+    trace = f' LogID={log_id}' if re.fullmatch(r'[A-Za-z0-9_-]{1,128}', log_id) else ''
+    raise error(f'飞书拒绝，错误码 {code}{trace} {rejection_detail(result, cfg)}'.rstrip())
+
+
+def post(message):
+    cfg = config()
+    attempts = len(SEND_RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            post_once(message, cfg)
+            return
+        except RuntimeError as exc:
+            stamp = datetime.now(TZ).isoformat(timespec='seconds')
+            info = f'{stamp} 飞书发送第 {attempt}/{attempts} 次失败，{exc}'
+            if not isinstance(exc, RetryableSendError) or attempt == attempts:
+                raise RuntimeError(info + '，停止发送') from None
+            delay = SEND_RETRY_DELAYS[attempt - 1]
+            print(f'{info}，{delay} 秒后重试', file=sys.stderr, flush=True)
+            time.sleep(delay)
 
 
 def save(path, data):
@@ -979,10 +1125,10 @@ def archive(report, day, history):
     retained = []
     report['items'] = select(report, day, history, retained=retained)
     report['weekly_stars'] = select_weekly_stars(report)
+    report['sol_execbench'] = select_sol_execbench(report)
     hot = [i for i in report['items'] if i.get('section') in HOT]
-    eng = [i for i in report['items'] if i.get('section') in INFRA and i.get('kind') != '论文']
-    papers = [i for i in report['items'] if i.get('section') in INFRA and i.get('kind') == '论文']
-    if len(hot) < PROJECTS_MIN or len(eng) < ENG_NEWS_MIN or len(papers) < PAPERS_MIN:
+    rsi = [i for i in report['items'] if i.get('section') in INFRA]
+    if len(hot) < PROJECTS_MIN or len(rsi) < RSI_NEWS_MIN:
         save(STATE / f'{day}.pending', json.dumps(retained, ensure_ascii=False))
     require_complete(report['items'])
     save(STATE / f'{day}.md', render(report, day) + '\n')

@@ -21,8 +21,17 @@ import source_pool
 
 ROOT = Path(__file__).resolve().parent
 
+RSI_OR_SOL_HARNESS = re.compile(
+    r'harness[- ]?rsi|recursive[- ]?self[- ]?improv|self[- ]?improv(?:ing|ement)\s+(?:agent|harness|prompt|skill|workflow)'
+    r'|self[- ]?evolv(?:ing|e)\s+(?:agent|harness|workflow)|meta[- ]?harness|harness[- ]?(?:optimiz|evol|search|compil)'
+    r'|\brsibench\b|\brsi[- ]?galaxy\b|\brrsi\b|\bpluginrsi\b|\bgepa\b|harness2'
+    r'|sol[- ]?execbench|kernelbench|flashinfer[- ]?bench|kernel[- ]?agent|gpu[- ]?kernel[- ]?(?:optimiz|agent|evol)'
+    r'|递归自我改进|自我改进|自演化|底座演化|算子打榜|算子优化\s*agent',
+    re.I,
+)
 CORE_INFRA = re.compile(
     r'multi[- ]?agent|agent[- ]?(?:orchestrat|harness|runtime|framework|sandbox|memory|eval|gateway|workflow|ide|workspace|scheduling)'
+    r'|harness[- ]?rsi|recursive[- ]?self[- ]?improv|self[- ]?evolv(?:ing|e)\s+agent|meta[- ]?harness|\brsibench\b|\brrsi\b|sol[- ]?execbench|kernel[- ]?agent'
     r'|llm[- ]?rout(?:ing|er)|model[- ]?rout(?:ing|er)|ai[- ]?gateway|auto[- ]?rout(?:ing|er)|step[- ]?level rout|model[- ]?cascade'
     r'|context[- ]?(?:engineering|compress|compact|manag|window|compil)|token[- ]?(?:optim|reduc|sav|compress|budget)'
     r'|prompt[- ]?cach|prefix[- ]?cach|session[- ]?affinity|failover|hedg(?:ing|ed)|fallback|latency|parallel[- ]?tool'
@@ -30,7 +39,7 @@ CORE_INFRA = re.compile(
     r'|\bade\b|agentic[- ]?development|skills?[- ]?framework|superpowers|\bgstack\b|\bt3code\b|triage'
     r'|tool[- ]?(?:use|call|search|consolidat|load)|\bmcp\b|\ba2a\b|orchestrat|sandbox|microvm|sub[- ]?agent|worktrees?|\bswarm\b|handoff'
     r'|fleet of (?:bots|agents)|remote runtime|control[- ]?plane|guardrail|observabil|state[- ]?machine|\bdag\b|agent[- ]?as[- ]?a[- ]?judge'
-    r'|多智能体|多\s*agent|编排|模型路由|任务调度|任务路由|路由|网关|上下文|压缩|提示词缓存|前缀缓存|降本|省\s*token|降耗时|并发|并行|延迟|沙箱|微虚机|底座|评测|护栏|人机协同|断点续跑|崩溃恢复|工作流体验|工作台|交互范式',
+    r'|多智能体|多\s*agent|编排|模型路由|任务调度|任务路由|路由|网关|上下文|压缩|提示词缓存|前缀缓存|降本|省\s*token|降耗时|并发|并行|延迟|沙箱|微虚机|底座|评测|护栏|人机协同|断点续跑|崩溃恢复|工作流体验|工作台|交互范式|自演化|递归自我改进',
     re.I,
 )
 CODING = re.compile(
@@ -114,8 +123,11 @@ def github_headers():
 
 
 def is_self_hosted_inference(text):
-    """Reject self-hosted model serving/inference engine/GPU cluster optimizations out of API-agent scope."""
-    return bool(SELF_HOSTED_INFERENCE.search(text or ''))
+    """Reject self-hosted model serving/inference engine/GPU cluster optimizations, while allowing Harness-RSI & SOL-ExecBench."""
+    t = text or ''
+    if RSI_OR_SOL_HARNESS.search(t):
+        return False
+    return bool(SELF_HOSTED_INFERENCE.search(t))
 
 
 TRUSTED_WORKFLOW_OWNERS = {
@@ -317,7 +329,9 @@ def hf_papers(now):
         github_repo = paper.get('githubRepo') or ''
         github_stars = paper.get('githubStars') if type(paper.get('githubStars')) is int else -1
         is_fresh = dt >= news_start(now)
+        is_rsi = bool(RSI_OR_SOL_HARNESS.search(combined))
         scored.append((
+            is_rsi,
             is_fresh,
             upvotes + 2 * comments + (10 if github_repo else 0),
             dt.isoformat(),
@@ -331,11 +345,220 @@ def hf_papers(now):
                 comments=comments,
                 github_repo=github_repo,
                 github_stars=github_stars,
+                rsi_match=is_rsi,
                 summary=summary[:240],
             ),
         ))
-    scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-    return [row for _, _, _, row in scored[:18]]
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
+    return [row for _, _, _, _, row in scored[:20]]
+
+
+def arxiv_rsi_papers(now):
+    """Fetch recent arXiv papers targeting Harness-RSI, recursive self-improvement, and kernel agents."""
+    query = (
+        'all:"agent harness" OR all:"recursive self-improvement" OR all:"SOL-ExecBench"'
+        ' OR all:"self-evolving agent" OR all:"kernel agent"'
+    )
+    params = urllib.parse.urlencode(dict(
+        search_query=query,
+        sortBy='submittedDate',
+        sortOrder='descending',
+        max_results=20,
+    ))
+    req = urllib.request.Request(
+        'https://export.arxiv.org/api/query?' + params,
+        headers={'User-Agent': 'AgentDaily/1.0'},
+    )
+    with urllib.request.urlopen(req, timeout=12) as res:
+        raw = res.read(2500000)
+    if b'<!ENTITY' in raw.upper():
+        raise ValueError('entity')
+    tree = ET.fromstring(re.sub(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]', b'', raw))
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=PAPER_POOL_DAYS - 1)
+    rows = []
+    for entry in tree.findall('{*}entry'):
+        raw_id = (entry.findtext('{*}id') or '').strip()
+        match = re.search(r'(\d{4}\.\d{4,6})', raw_id)
+        if not match:
+            continue
+        pid = match.group(1)
+        stamp = (entry.findtext('{*}published') or '').strip()
+        try:
+            dt = datetime.fromisoformat(stamp)
+            if not dt.tzinfo or not start <= dt <= now:
+                continue
+        except (ValueError, TypeError):
+            continue
+        title = ' '.join((entry.findtext('{*}title') or '').split())[:135]
+        summary = ' '.join((entry.findtext('{*}summary') or '').split())[:360]
+        combined = title + ' ' + summary
+        if not title or is_self_hosted_inference(combined) or not (
+            RSI_OR_SOL_HARNESS.search(combined) or CORE_INFRA.search(combined)
+        ):
+            continue
+        rows.append(dict(
+            id=pid,
+            date=dt.astimezone(now.tzinfo).date().isoformat(),
+            title=title,
+            url=f'https://huggingface.co/papers/{pid}',
+            arxiv_url=f'https://arxiv.org/abs/{pid}',
+            upvotes=-1,
+            comments=-1,
+            github_repo='',
+            github_stars=-1,
+            rsi_match=bool(RSI_OR_SOL_HARNESS.search(combined)),
+            summary=summary[:240],
+        ))
+    return rows[:15]
+
+
+SOL_EXECBENCH_BASE = 'https://research.nvidia.com/benchmarks/sol-execbench'
+SOL_EXECBENCH_STACK = 'v1.1'
+SOL_EXECBENCH_GPU = 'B200'
+SOL_EXECBENCH_SHORT = {
+    'l1': 'L1',
+    'l2': 'L2',
+    'quant': 'Quant',
+    'flashinfer-bench': 'FlashInfer',
+}
+SOL_EXECBENCH_DEFAULT_COLS = (
+    (1, 'l1', 'L1', 94),
+    (2, 'l2', 'L2', 82),
+    (3, 'quant', 'Quant', 33),
+    (4, 'flashinfer-bench', 'FlashInfer', 26),
+)
+
+
+def _fetch_json(url, timeout=12):
+    req = urllib.request.Request(url, headers={'User-Agent': 'AgentDaily/1.0'})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return json.loads(res.read(2500000))
+
+
+def sol_execbench_snapshot():
+    """Fetch live NVIDIA SOL-ExecBench collection leaderboards and compute 235-kernel weighted Top 10."""
+    cols = []
+    try:
+        col_resp = _fetch_json(f'{SOL_EXECBENCH_BASE}/api/collections', timeout=10)
+        for c in (col_resp.get('data') or {}).get('collections') or []:
+            cid = c.get('id')
+            cname = str(c.get('name') or '')
+            kcount = c.get('kernel_count')
+            if type(cid) is int and type(kcount) is int and kcount > 0:
+                label = SOL_EXECBENCH_SHORT.get(cname.lower(), str(c.get('title') or cname))
+                cols.append((cid, cname, label, kcount))
+    except Exception:
+        pass
+    if not cols:
+        cols = list(SOL_EXECBENCH_DEFAULT_COLS)
+    total_kernels = sum(k for _, _, _, k in cols)
+    users = {}
+    track_leaders = []
+    loaded_cols = 0
+
+    for cid, cname, label, kcount in cols:
+        url = (
+            f'{SOL_EXECBENCH_BASE}/api/leaderboard/collection/{cid}/{SOL_EXECBENCH_GPU}'
+            f'?evaluation_stack_version={SOL_EXECBENCH_STACK}'
+        )
+        try:
+            payload = _fetch_json(url, timeout=12)
+        except Exception:
+            continue
+        rankings = (payload.get('data') or {}).get('rankings')
+        if not isinstance(rankings, list):
+            continue
+        loaded_cols += 1
+        leader_added = False
+        for row in rankings:
+            if not isinstance(row, dict) or row.get('is_reference'):
+                continue
+            uname = ' '.join(str(row.get('username') or '').split())
+            score = row.get('sol_score')
+            rk = row.get('rank')
+            if not uname or not isinstance(score, (int, float)) or type(rk) is not int:
+                continue
+            solved = row.get('solved_count') if type(row.get('solved_count')) is int else 0
+            speedup = row.get('avg_speedup') if isinstance(row.get('avg_speedup'), (int, float)) else 0.0
+            submitted = str(row.get('submitted_at') or '')[:10]
+            if not leader_added:
+                track_leaders.append(dict(
+                    track=label,
+                    team=uname,
+                    sol_score=round(float(score), 4),
+                    avg_speedup=round(float(speedup), 2),
+                    solved=solved,
+                    total=kcount,
+                    date=submitted,
+                ))
+                leader_added = True
+            uid = row.get('user_id') if row.get('user_id') is not None else uname.casefold()
+            entry = users.setdefault(uid, dict(user_id=row.get('user_id'), team=uname, tracks={}))
+            entry['tracks'][label] = dict(
+                rank=rk,
+                sol_score=round(float(score), 4),
+                avg_speedup=round(float(speedup), 2),
+                solved=solved,
+                total=kcount,
+                date=submitted,
+            )
+
+    if loaded_cols == 0 or not users:
+        raise ValueError('sol-execbench leaderboard unavailable')
+
+    col_weights = {label: kcount for _, _, label, kcount in cols}
+    col_order = [label for _, _, label, _ in cols]
+    ranked = []
+    for entry in users.values():
+        tracks = entry['tracks']
+        weighted = sum(tracks[lbl]['sol_score'] * col_weights[lbl] for lbl in tracks) / total_kernels
+        solved_sum = sum(tracks[lbl]['solved'] for lbl in tracks)
+        dates = [tracks[lbl]['date'] for lbl in tracks if tracks[lbl]['date']]
+        latest = max(dates) if dates else ''
+        parts = [
+            f"{lbl} #{tracks[lbl]['rank']}({tracks[lbl]['sol_score']:.4f})"
+            for lbl in col_order if lbl in tracks
+        ]
+        ranked.append(dict(
+            team=entry['team'],
+            sol_score=round(weighted, 4),
+            solved=solved_sum,
+            total=total_kernels,
+            tracks_covered=len(tracks),
+            track_summary=' · '.join(parts),
+            latest_date=latest,
+            tracks=tracks,
+        ))
+    ranked.sort(key=lambda x: (-x['sol_score'], -x['solved'], -x['tracks_covered'], x['team'].casefold()))
+    top_teams = []
+    for idx, row in enumerate(ranked[:10], 1):
+        row['rank'] = idx
+        top_teams.append(row)
+
+    blog_posts = []
+    try:
+        blog_resp = _fetch_json(f'{SOL_EXECBENCH_BASE}/api/blog', timeout=8)
+        for post in ((blog_resp.get('data') or {}).get('posts') or [])[:5]:
+            if isinstance(post, dict) and post.get('title'):
+                blog_posts.append(dict(
+                    title=str(post['title'])[:120],
+                    date=str(post.get('date') or '')[:10],
+                    url=str(post.get('external_url') or f"{SOL_EXECBENCH_BASE}/blog/{post.get('slug', '')}"),
+                    summary=str(post.get('summary') or '')[:200],
+                ))
+    except Exception:
+        pass
+
+    return dict(
+        url=f'{SOL_EXECBENCH_BASE}/leaderboard',
+        gpu=SOL_EXECBENCH_GPU,
+        stack_version=SOL_EXECBENCH_STACK,
+        total_kernels=total_kernels,
+        collections=[dict(id=cid, label=label, kernels=kcount) for cid, _, label, kcount in cols],
+        top_teams=top_teams,
+        track_leaders=track_leaders,
+        blog_posts=blog_posts,
+    )
 
 
 def projects(raw, *, rookie=False, extra_owners=()):
@@ -486,6 +709,8 @@ def collect(cfg, now, history=(), extra_owners=()):
     feeds['daily'] = 'https://github.com/trending?since=daily'
     feeds.update(WEEKLY_TRENDING_FEEDS)
     feeds['HF Daily Papers'] = 'https://huggingface.co/api/daily_papers?limit=100'
+    feeds['arXiv RSI Papers'] = 'https://export.arxiv.org/api/query'
+    feeds['SOL-ExecBench'] = f'{SOL_EXECBENCH_BASE}/api/collections'
 
     seen_repos = set()
     for row in history:
@@ -514,6 +739,10 @@ def collect(cfg, now, history=(), extra_owners=()):
         try:
             if name == 'HF Daily Papers':
                 return name, hf_papers(now)
+            if name == 'arXiv RSI Papers':
+                return name, arxiv_rsi_papers(now)
+            if name == 'SOL-ExecBench':
+                return name, sol_execbench_snapshot()
             headers = github_headers() if name in searches else {'User-Agent': 'AgentDaily/1.0 RSS reader'}
             req = urllib.request.Request(feeds[name], headers=headers)
             if name in searches and not has_gh_token and len(searches) > 1:
@@ -557,7 +786,22 @@ def collect(cfg, now, history=(), extra_owners=()):
         growth['weekly'] = raw_weekly
     growth['weekly_star_pool'] = weekly_pool
     papers_raw = results.pop('HF Daily Papers', [])
-    growth['paper_candidates'] = papers_raw if isinstance(papers_raw, list) else []
+    arxiv_raw = results.pop('arXiv RSI Papers', [])
+    merged_papers, seen_pids = [], set()
+    for src_list in (papers_raw, arxiv_raw):
+        if not isinstance(src_list, list):
+            continue
+        for p in src_list:
+            if isinstance(p, dict) and p.get('id') and p['id'] not in seen_pids:
+                seen_pids.add(p['id'])
+                merged_papers.append(p)
+    merged_papers.sort(
+        key=lambda p: (bool(p.get('rsi_match')), p.get('date', ''), p.get('upvotes', -1)),
+        reverse=True,
+    )
+    growth['paper_candidates'] = merged_papers[:25]
+    sol_raw = results.pop('SOL-ExecBench', {})
+    growth['sol_execbench_snapshot'] = sol_raw if isinstance(sol_raw, dict) else {}
     for name in searches:
         hits = results.pop(name)
         is_new = name.startswith(('新锐', '新秀'))
@@ -794,7 +1038,7 @@ def enrich_popularity(items, repo_cache=None, paper_cache=None):
             heat['platform'] = _infer_platform(heat['discussion_url'])
 
     def enrich(item):
-        if item.get('section') in ('编排', '调度', '底座'):
+        if item.get('section') in ('RSI机制', 'RSI评测', '打榜实战', '编排', '调度', '底座'):
             enrich_news(item)
         elif item.get('section') in ('成熟底座', '飙升热项', '新锐工具'):
             enrich_project(item)
@@ -810,6 +1054,7 @@ def research(now, history, state=None, retry_exclude=()):
     rows, failures, growth = collect(cfg, now, history, extra_owners=pool.get('dynamic_owners', ()))
     weekly_star_pool = growth.pop('weekly_star_pool', [])
     paper_candidates = growth.pop('paper_candidates', [])
+    sol_snapshot = growth.pop('sol_execbench_snapshot', {})
     emerging = extract_emerging_sources(rows, growth, cfg)
     new_projects = {k: growth.pop(k, []) for k in cfg.get('github_search', {})}
     rookies = [k for k in new_projects if k.startswith(('新锐', '新秀'))]
@@ -826,6 +1071,7 @@ def research(now, history, state=None, retry_exclude=()):
         new_projects=new_projects,
         paper_candidates=paper_candidates,
         github_weekly_star_candidates=weekly_star_pool,
+        sol_execbench_snapshot=sol_snapshot,
         emerging_sources=emerging,
         review_sources=pool['review'],
         repeatedly_unavailable=pool['failing'],
@@ -880,9 +1126,10 @@ def research(now, history, state=None, retry_exclude=()):
     report['feed_errors'] = failures
     if enrich_errors:
         report['enrich_errors'] = enrich_errors
-    report['feed_total'] = len(cfg['feeds']) + len(cfg['releases']) + 2 + len(WEEKLY_TRENDING_FEEDS) + len(cfg.get('github_search', {}))
+    report['feed_total'] = len(cfg['feeds']) + len(cfg['releases']) + 4 + len(WEEKLY_TRENDING_FEEDS) + len(cfg.get('github_search', {}))
     report['new_projects'] = new_projects
     report['trending'] = growth
     report['weekly_star_pool'] = weekly_star_pool
+    report['sol_execbench_snapshot'] = sol_snapshot
     report['candidate_count'] = len(rows)
     return report

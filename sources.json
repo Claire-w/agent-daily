@@ -94,6 +94,24 @@
     "browser-use/browser-use"
   ],
   "web": {
+    "Harness-RSI 与 SOL-ExecBench": [
+      "research.nvidia.com/benchmarks/sol-execbench",
+      "github.com/NVIDIA/SOL-ExecBench",
+      "huggingface.co/datasets/nvidia/SOL-ExecBench",
+      "rsigym.org",
+      "github.com/AgentExams/RSIBench",
+      "github.com/google-research/rrsi",
+      "github.com/google-research/harness2",
+      "github.com/syr-cn/PluginRSI",
+      "github.com/rsi-gear/gear",
+      "github.com/GaryTang32/RSI",
+      "sf-tensor.com",
+      "doubleai.com",
+      "databricks.com/blog",
+      "cursor.com/blog",
+      "huggingface.co/papers/trending",
+      "huggingface.co/papers/week"
+    ],
     "ADE 与多 Agent 工作台": [
       "mira-terminal.com",
       "github.com/stablyai/orca",
@@ -280,6 +298,7 @@
     "高星上下文与沙箱": "(context-compression OR prompt-caching OR context-engineering OR agent-sandbox OR mcp) in:name,description,topics stars:>=300",
     "新锐路由与网关": "(router OR gateway OR routing) llm in:name,description stars:>=10",
     "新锐编排与底座": "(multi-agent OR orchestration OR agent-harness OR swarm) in:name,description,topics stars:>=20",
-    "新锐压缩与沙箱": "(context OR compaction OR sandbox OR mcp) in:name,description,topics stars:>=20"
+    "新锐压缩与沙箱": "(context OR compaction OR sandbox OR mcp) in:name,description,topics stars:>=20",
+    "Harness-RSI与演化": "(rsibench OR self-improving OR self-evolving OR meta-harness OR sol-execbench) agent in:name,description,topics stars:>=10"
   }
 }
